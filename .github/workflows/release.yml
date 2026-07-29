@@ -143,7 +143,7 @@ jobs:
       - name: atrtool i wtyczka 64-bit
         run: |
           V="${{ inputs.version || steps.ver.outputs.v }}"
-          mkdir -p out units/win64 units/win64-cli
+          mkdir -p bin out units/win64 units/win64-cli
           fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -FUunits/win64-cli -FEbin \
               -oatrtool.exe src/cli/atrtool.dpr
           fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin -FUunits/win64 \
@@ -199,17 +199,28 @@ jobs:
           # Paczka instalacyjna TC: pluginst.inf plus wtyczka. Zgodnie z
           # konwencją "file=" wskazuje wersję 32-bitową, a 64-bitowy TC sam
           # wybiera .wcx64 z tego samego archiwum - o ile 32-bit się zbudował.
-          cp assets/AtrWcx.wcx64 pkg/
-          if [ -f assets/AtrWcx.wcx ]; then
-            cp assets/AtrWcx.wcx pkg/
-            FILE_ENTRY="AtrWcx.wcx"
+          #
+          # Jeśli build dla Windows padł, wydajemy to, co się zbudowało, zamiast
+          # przewracać całą publikację - brak artefaktu widać w logu przebiegu.
+          if [ -f assets/AtrWcx.wcx64 ]; then
+            cp assets/AtrWcx.wcx64 pkg/
+            if [ -f assets/AtrWcx.wcx ]; then
+              cp assets/AtrWcx.wcx pkg/
+              FILE_ENTRY="AtrWcx.wcx"
+            else
+              FILE_ENTRY="AtrWcx.wcx64"
+            fi
+            sed "s/^file=.*/file=$FILE_ENTRY/" dist/pluginst.inf >pkg/pluginst.inf
+            (cd pkg && zip -q "../assets/AtrWcx-$V.zip" *)
+            rm -f assets/AtrWcx.wcx64 assets/AtrWcx.wcx
           else
-            FILE_ENTRY="AtrWcx.wcx64"
+            echo "::warning::brak wtyczki dla Windows - wydanie bez paczki dla Total Commandera"
           fi
-          sed "s/^file=.*/file=$FILE_ENTRY/" dist/pluginst.inf >pkg/pluginst.inf
-          (cd pkg && zip -q "../assets/AtrWcx-$V.zip" *)
-          rm -f assets/AtrWcx.wcx64 assets/AtrWcx.wcx
 
+          if [ -z "$(ls -A assets)" ]; then
+            echo "::error::nie zbudowało się nic - nie ma czego wydawać"
+            exit 1
+          fi
           cd assets && shasum -a 256 * >SHA256SUMS.txt
           ls -l
 
