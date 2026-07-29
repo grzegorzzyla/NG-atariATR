@@ -218,11 +218,11 @@ Correctness here is not self-reported: every claim below is produced by
 - **Reading the same corpus**: 943 images are read as file systems, with their
   complete subdirectory trees and no exceptions. The other 760 have no file
   system at all — see [non-filesystem images](#non-filesystem-images).
-- **Cross-validation both ways**: a 16 MB image created and filled by this code
-  is read, listed and byte-exactly extracted by
-  [atrfs](https://github.com/peterkaczorowski/atrfs) (Python) and by `lsatr`
-  from [mkatr](https://github.com/dmsc/mkatr) (C). In the other direction we
-  read images written by real MyDOS and real SpartaDOS, subdirectories included.
+- **Cross-validation both ways**: 16 MB images created and filled by this code —
+  MyDOS and SpartaDOS alike — are read, listed and byte-exactly extracted by an
+  independent implementation, `lsatr` from [mkatr](https://github.com/dmsc/mkatr)
+  (C), with free sector counts matching exactly. In the other direction we read
+  images written by real MyDOS and real SpartaDOS, subdirectories included.
 - **Writing into a real SpartaDOS X 4.48 image**: after adding a 300 KB file and
   a subdirectory, exactly 5 bytes of the boot sectors changed — the free sector
   count, the allocation hint and the sequence number. The boot code is untouched,
@@ -297,8 +297,8 @@ Specifications used, with the implementations consulted, are listed in
 - [SpartaDOS disk format](https://www.atariarchives.org/cfn/05/07/0067.php)
 - MyDOS 4.51 sources with the original `TECH.DOC` ([AtariWiki](https://atariwiki.org/wiki/Wiki.jsp?page=MyDOS))
 - [atarisio / dir2atr](https://github.com/HiassofT/AtariSIO) by Matthias Reichl — MyDOS creation reference
-- [mkatr](https://github.com/dmsc/mkatr) by Daniel Serpell — SDFS creation reference
-- [atrfs](https://github.com/peterkaczorowski/atrfs) by Piotr Kaczorowski — used for cross-validation
+- [mkatr](https://github.com/dmsc/mkatr) by Daniel Serpell — SDFS creation reference,
+  and its `lsatr` used for cross-validating the images produced here
 
 The reference tools are GPL-2 licensed. This implementation was written from the
 specifications and from observations of real disk images; no code was copied.

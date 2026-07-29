@@ -343,7 +343,6 @@ Kod bootowy pozostaje nietknięty, więc obraz nadal się uruchamia.
 - `atarisio` / `dir2atr` (Matthias Reichl) — `Dos2xUtils.cpp`: tworzenie MyDOS
   z wielosektorowym VTOC-em, 16-bitowymi linkami i podkatalogami. GPL-2.
 - `mkatr` (Daniel Serpell) — `spartafs.c`: tworzenie SDFS. GPL-2.
-- `atrfs` (Piotr Kaczorowski) — Python, autodetekcja FS, integracja z MC extfs.
 - `atrcopy` / `atrip` (Rob McMullen) — Python.
 
 Kod referencyjny jest na GPL-2 — implementujemy ze specyfikacji, bez kopiowania kodu.

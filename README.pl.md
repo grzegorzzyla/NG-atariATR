@@ -224,11 +224,12 @@ Poprawność nie jest tu deklaracją — każdy punkt poniżej wynika z
 - **Odczyt tego samego korpusu**: 943 obrazy czytane jako systemy plików,
   z pełnym drzewem podkatalogów i bez ani jednego wyjątku. Pozostałe 760 nie ma
   żadnego systemu plików — patrz [obrazy nieplikowe](#obrazy-nieplikowe).
-- **Walidacja krzyżowa w obie strony**: obraz 16 MB utworzony i zapełniony tym
-  kodem jest czytany, listowany i bajtowo wypakowywany przez
-  [atrfs](https://github.com/peterkaczorowski/atrfs) (Python) oraz `lsatr`
-  z [mkatr](https://github.com/dmsc/mkatr) (C). W drugą stronę: czytamy obrazy
-  zapisane prawdziwym MyDOS-em i prawdziwym SpartaDOS-em, razem z podkatalogami.
+- **Walidacja krzyżowa w obie strony**: obrazy 16 MB utworzone i zapełnione tym
+  kodem — zarówno MyDOS, jak i SpartaDOS — są czytane, listowane i bajtowo
+  wypakowywane przez niezależną implementację, `lsatr` z
+  [mkatr](https://github.com/dmsc/mkatr) (C), przy zgodnych co do jednego
+  licznikach wolnych sektorów. W drugą stronę: czytamy obrazy zapisane
+  prawdziwym MyDOS-em i prawdziwym SpartaDOS-em, razem z podkatalogami.
 - **Zapis do prawdziwego obrazu SpartaDOS X 4.48**: po dodaniu pliku 300 kB
   i podkatalogu zmieniło się dokładnie 5 bajtów sektorów bootu — licznik wolnych
   sektorów, podpowiedź alokacji i numer sekwencyjny. Kod bootowy nietknięty,
@@ -303,8 +304,8 @@ wypisane w [`docs/FORMATS.md`](docs/FORMATS.md). Najważniejsze:
 - [Format dysku SpartaDOS](https://www.atariarchives.org/cfn/05/07/0067.php)
 - Źródła MyDOS 4.51 z oryginalnym `TECH.DOC` ([AtariWiki](https://atariwiki.org/wiki/Wiki.jsp?page=MyDOS))
 - [atarisio / dir2atr](https://github.com/HiassofT/AtariSIO) Matthiasa Reichla — wzorzec tworzenia MyDOS-a
-- [mkatr](https://github.com/dmsc/mkatr) Daniela Serpella — wzorzec tworzenia SDFS
-- [atrfs](https://github.com/peterkaczorowski/atrfs) Piotra Kaczorowskiego — użyty do walidacji krzyżowej
+- [mkatr](https://github.com/dmsc/mkatr) Daniela Serpella — wzorzec tworzenia SDFS,
+  a jego `lsatr` posłużył do walidacji krzyżowej obrazów tworzonych tutaj
 
 Narzędzia referencyjne są na licencji GPL-2. Ta implementacja powstała ze
 specyfikacji i z obserwacji prawdziwych obrazów; kod nie był kopiowany.
