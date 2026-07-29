@@ -13,6 +13,8 @@ units/
 # Zbudowana wtyczka i pakiety wydania - do wydań na GitHubie, nie do repozytorium
 dist/*.wcx
 dist/*.wcx64
+dist/*.wfx
+dist/*.wfx64
 dist/*.zip
 release/
 

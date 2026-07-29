@@ -1,0 +1,1467 @@
+{
+  AtrWfxImpl - logika wtyczki systemu plików (WFX) dla obrazów Atari 8-bit.
+
+  Wtyczka pakująca (WCX) pozwala wejść w obraz jak w archiwum, ale interfejs
+  archiwów nie ma funkcji zmiany nazwy, przenoszenia w obrębie obrazu,
+  ustawiania atrybutów ani dat. WFX ma je wszystkie - i dodatkowo własne
+  kolumny w panelu, w których można pokazać atarowskie szczegóły.
+
+  Przestrzeń nazw wtyczki wygląda tak:
+
+    \                       lista obrazów z pliku konfiguracyjnego
+    \obraz.atr\             katalog główny obrazu
+    \obraz.atr\GRY\PLIK.XEX plik w obrazie
+
+  Obrazy bierzemy z pliku konfiguracyjnego, bo WFX - w odróżnieniu od WCX - nie
+  jest "przyklejony" do klikniętego pliku i musi sam wiedzieć, co pokazać.
+  Ścieżkę pliku ustala ResolveConfigPath; format to jedna ścieżka na wiersz,
+  plik albo katalog z obrazami, komentarze po '#'.
+
+  Logika siedzi w unicie (a nie w samej bibliotece), żeby dała się przetestować
+  bez menedżera plików - tests/wfx-harness woła te funkcje wprost.
+}
+unit AtrWfxImpl;
+
+{$IFDEF FPC}
+  {$MODE DELPHI}
+  {$H+}
+{$ENDIF}
+
+interface
+
+uses
+  SysUtils, Classes, WfxHead, Atari.Atr, Atari.FileSystem, Atari.Fs.Detect;
+
+{ --- funkcje interfejsu WFX --- }
+function FsInit(PluginNr: Integer; pProgressProc: TWfxProgressProc;
+  pLogProc: TWfxLogProc; pRequestProc: TWfxRequestProc): Integer; stdcall;
+function FsInitW(PluginNr: Integer; pProgressProc: TWfxProgressProcW;
+  pLogProc: TWfxLogProcW; pRequestProc: TWfxRequestProcW): Integer; stdcall;
+
+function FsFindFirst(Path: PAnsiChar; var FindData: tWin32FindData): TWfxHandle;
+  stdcall;
+function FsFindFirstW(Path: PWideChar; var FindData: tWin32FindDataW): TWfxHandle;
+  stdcall;
+function FsFindNext(Hdl: TWfxHandle; var FindData: tWin32FindData): Boolean;
+  stdcall;
+function FsFindNextW(Hdl: TWfxHandle; var FindData: tWin32FindDataW): Boolean;
+  stdcall;
+function FsFindClose(Hdl: TWfxHandle): Integer; stdcall;
+
+function FsGetFile(RemoteName, LocalName: PAnsiChar; CopyFlags: Integer;
+  RemoteInfo: pRemoteInfo): Integer; stdcall;
+function FsGetFileW(RemoteName, LocalName: PWideChar; CopyFlags: Integer;
+  RemoteInfo: pRemoteInfo): Integer; stdcall;
+function FsPutFile(LocalName, RemoteName: PAnsiChar;
+  CopyFlags: Integer): Integer; stdcall;
+function FsPutFileW(LocalName, RemoteName: PWideChar;
+  CopyFlags: Integer): Integer; stdcall;
+
+function FsRenMovFile(OldName, NewName: PAnsiChar; Move, OverWrite: Boolean;
+  RemoteInfo: pRemoteInfo): Integer; stdcall;
+function FsRenMovFileW(OldName, NewName: PWideChar; Move, OverWrite: Boolean;
+  RemoteInfo: pRemoteInfo): Integer; stdcall;
+
+function FsDeleteFile(RemoteName: PAnsiChar): Boolean; stdcall;
+function FsDeleteFileW(RemoteName: PWideChar): Boolean; stdcall;
+function FsRemoveDir(RemoteName: PAnsiChar): Boolean; stdcall;
+function FsRemoveDirW(RemoteName: PWideChar): Boolean; stdcall;
+function FsMkDir(Path: PAnsiChar): Boolean; stdcall;
+function FsMkDirW(Path: PWideChar): Boolean; stdcall;
+
+function FsSetAttr(RemoteName: PAnsiChar; NewAttr: Integer): Boolean; stdcall;
+function FsSetAttrW(RemoteName: PWideChar; NewAttr: Integer): Boolean; stdcall;
+function FsSetTime(RemoteName: PAnsiChar; CreationTime, LastAccessTime,
+  LastWriteTime: PWfxFileTime): Boolean; stdcall;
+function FsSetTimeW(RemoteName: PWideChar; CreationTime, LastAccessTime,
+  LastWriteTime: PWfxFileTime): Boolean; stdcall;
+
+function FsExecuteFile(MainWin: TWfxHandle; RemoteName, Verb: PAnsiChar): Integer;
+  stdcall;
+function FsExecuteFileW(MainWin: TWfxHandle; RemoteName, Verb: PWideChar): Integer;
+  stdcall;
+
+function FsDisconnect(DisconnectRoot: PAnsiChar): Boolean; stdcall;
+function FsDisconnectW(DisconnectRoot: PWideChar): Boolean; stdcall;
+
+procedure FsGetDefRootName(DefRootName: PAnsiChar; maxlen: Integer); stdcall;
+procedure FsSetDefaultParams(dps: pFsDefaultParamStruct); stdcall;
+
+{ --- własne kolumny w panelu --- }
+function FsContentGetSupportedField(FieldIndex: Integer;
+  FieldName, Units: PAnsiChar; maxlen: Integer): Integer; stdcall;
+function FsContentGetValue(FileName: PAnsiChar; FieldIndex, UnitIndex: Integer;
+  FieldValue: Pointer; maxlen, Flags: Integer): Integer; stdcall;
+function FsContentGetValueW(FileName: PWideChar; FieldIndex, UnitIndex: Integer;
+  FieldValue: Pointer; maxlen, Flags: Integer): Integer; stdcall;
+
+{ Ścieżka pliku z listą obrazów - wyliczana raz, przydatna też testom. }
+function ResolveConfigPath: string;
+
+{ Konwersje czasu udostępnione, bo korzysta z nich harness testowy. }
+function DateTimeToWfxFileTime(ATimestamp: TDateTime): TWfxFileTime;
+function WfxFileTimeToDateTime(const AValue: TWfxFileTime): TDateTime;
+
+implementation
+
+const
+  { Nazwa widoczna w liście połączeń menedżera plików. }
+  RootDisplayName = 'Atari ATR';
+
+  { Lista obrazów widoczna jako plik w korzeniu wtyczki. Bez tego użytkownik nie
+    ma jak się dowiedzieć, gdzie leży konfiguracja - a tak podgląda ją F3
+    i edytuje F4, bez szukania po dysku. Podkreślenie na początku trzyma ten
+    plik na górze listy. }
+  ConfigEntryName = '_LISTA-OBRAZOW.TXT';
+
+type
+  { Rozłożona ścieżka WFX: nazwa obrazu i ścieżka wewnątrz niego. }
+  TWfxPath = record
+    Valid: Boolean;
+    IsRoot: Boolean;        { sam "\" - lista obrazów }
+    ImageName: string;      { nazwa widoczna w panelu }
+    ImageFile: string;      { pełna ścieżka na dysku hosta }
+    AtariPath: string;      { ścieżka w obrazie, '' = katalog główny }
+  end;
+
+  { Stan wyliczania katalogu. Uchwyt oddawany menedżerowi to wskaźnik na to. }
+  TWfxEnum = class
+  public
+    Entries: TAtariDirEntries;
+    Names: TStringList;     { używane przy liście obrazów w korzeniu }
+    Index: Integer;
+    IsRootList: Boolean;
+    constructor Create;
+    destructor Destroy; override;
+    function Count: Integer;
+  end;
+
+var
+  GPluginNr: Integer = 0;
+  GProgressProcW: TWfxProgressProcW = nil;
+  GProgressProc: TWfxProgressProc = nil;
+  GLogProcW: TWfxLogProcW = nil;
+  GLogProc: TWfxLogProc = nil;
+  GIniPath: string = '';
+
+{ --- pomocnicze: konfiguracja ------------------------------------------------ }
+
+function ResolveConfigPath: string;
+var
+  Home: string;
+begin
+  { 1. Zmienna środowiskowa - używana przez testy i przez tych, którzy chcą
+       trzymać listę obrazów gdzie indziej. }
+  Result := GetEnvironmentVariable('ATRWFX_CONFIG');
+  if Result <> '' then
+    Exit;
+
+  { 2. Plik ini wskazany przez menedżera plików (FsSetDefaultParams). }
+  if GIniPath <> '' then
+    Exit(ChangeFileExt(GIniPath, '') + '-images.txt');
+
+  { 3. Katalog domowy użytkownika. }
+  Home := GetEnvironmentVariable('HOME');
+  if Home = '' then
+    Home := GetEnvironmentVariable('APPDATA');
+  if Home = '' then
+    Home := GetCurrentDir;
+  Result := IncludeTrailingPathDelimiter(Home) + 'atrwfx-images.txt';
+end;
+
+procedure WriteConfigTemplate(const APath: string);
+var
+  F: TextFile;
+begin
+  try
+    AssignFile(F, APath);
+    Rewrite(F);
+    try
+      WriteLn(F, '# Lista obrazów dyskietek Atari widocznych we wtyczce.');
+      WriteLn(F, '# Ten plik: ', APath);
+      WriteLn(F, '# Możesz go edytować wprost z panelu: F4 na ', ConfigEntryName);
+      WriteLn(F, '# Jedna pozycja na wiersz:');
+      WriteLn(F, '#   - ścieżka do pliku .atr albo .xfd');
+      WriteLn(F, '#   - albo ścieżka do katalogu - wtedy pokazane zostaną');
+      WriteLn(F, '#     wszystkie obrazy z tego katalogu');
+      WriteLn(F, '# Wiersze zaczynające się od # są pomijane.');
+      WriteLn(F);
+      WriteLn(F, '# Przykłady:');
+      WriteLn(F, '# /Users/ja/Atari/obrazy');
+      WriteLn(F, '# C:\Atari\gry.atr');
+    finally
+      CloseFile(F);
+    end;
+  except
+    on E: Exception do
+      { Brak prawa zapisu - wtyczka po prostu pokaże pusty korzeń. };
+  end;
+end;
+
+{ Kopiowanie pliku bajt w bajt - listę obrazów przekazujemy menedżerowi jak
+  każdy inny plik. }
+function CopyFileContents(const ASource, ATarget: string): Boolean;
+var
+  Src, Dst: TFileStream;
+begin
+  Result := False;
+  if not FileExists(ASource) then
+    Exit;
+  try
+    Src := TFileStream.Create(ASource, fmOpenRead or fmShareDenyWrite);
+    try
+      Dst := TFileStream.Create(ATarget, fmCreate);
+      try
+        if Src.Size > 0 then
+          Dst.CopyFrom(Src, Src.Size);
+      finally
+        Dst.Free;
+      end;
+    finally
+      Src.Free;
+    end;
+    Result := True;
+  except
+    on E: Exception do
+      Result := False;
+  end;
+end;
+
+function IsImageExtension(const AFileName: string): Boolean;
+var
+  Ext: string;
+begin
+  Ext := LowerCase(ExtractFileExt(AFileName));
+  Result := (Ext = '.atr') or (Ext = '.xfd');
+end;
+
+{ Lista obrazów: nazwa widoczna w panelu -> plik na dysku. }
+function LoadImageList: TStringList;
+var
+  Config: TStringList;
+  I: Integer;
+  Line, Name, Base: string;
+  Rec: TSearchRec;
+  Dir: string;
+  Counter: Integer;
+
+  procedure AddImage(const AFile: string);
+  var
+    Candidate: string;
+    N: Integer;
+  begin
+    if not FileExists(AFile) then
+      Exit;
+    Base := ExtractFileName(AFile);
+    Candidate := Base;
+    N := 1;
+    { Dwa obrazy o tej samej nazwie w różnych katalogach muszą się różnić
+      w panelu, inaczej jeden zasłoni drugi. }
+    while Result.IndexOfName(Candidate) >= 0 do
+    begin
+      Candidate := ChangeFileExt(Base, '') + '(' + IntToStr(N) + ')' +
+        ExtractFileExt(Base);
+      Inc(N);
+    end;
+    Result.Add(Candidate + '=' + AFile);
+  end;
+
+begin
+  Result := TStringList.Create;
+  Result.NameValueSeparator := '=';
+
+  if not FileExists(ResolveConfigPath) then
+  begin
+    WriteConfigTemplate(ResolveConfigPath);
+    Exit;
+  end;
+
+  Config := TStringList.Create;
+  try
+    try
+      Config.LoadFromFile(ResolveConfigPath);
+    except
+      on E: Exception do
+        Exit;
+    end;
+
+    for I := 0 to Config.Count - 1 do
+    begin
+      Line := Trim(Config[I]);
+      if (Line = '') or (Line[1] = '#') then
+        Continue;
+
+      if DirectoryExists(Line) then
+      begin
+        Dir := IncludeTrailingPathDelimiter(Line);
+        if FindFirst(Dir + '*', faAnyFile, Rec) = 0 then
+        begin
+          Counter := 0;
+          repeat
+            if ((Rec.Attr and faDirectory) = 0) and IsImageExtension(Rec.Name) then
+            begin
+              AddImage(Dir + Rec.Name);
+              Inc(Counter);
+            end;
+          until (FindNext(Rec) <> 0) or (Counter > 10000);
+          FindClose(Rec);
+        end;
+      end
+      else
+        AddImage(Line);
+    end;
+  finally
+    Config.Free;
+  end;
+end;
+
+{ --- pomocnicze: ścieżki ---------------------------------------------------- }
+
+function WfxToAtariPath(const APath: string): string;
+var
+  I: Integer;
+begin
+  Result := APath;
+  for I := 1 to Length(Result) do
+    if Result[I] = '\' then
+      Result[I] := '/';
+end;
+
+function AtariToWfxPath(const APath: string): string;
+var
+  I: Integer;
+begin
+  Result := APath;
+  for I := 1 to Length(Result) do
+    if Result[I] = '/' then
+      Result[I] := '\';
+end;
+
+{ Rozkłada ścieżkę WFX na obraz i ścieżkę w obrazie. }
+function ParsePath(const APath: string): TWfxPath;
+var
+  Rest, First: string;
+  SlashPos: Integer;
+  Images: TStringList;
+  Idx: Integer;
+begin
+  FillChar(Result, SizeOf(Result), 0);
+  Result.ImageName := '';
+  Result.ImageFile := '';
+  Result.AtariPath := '';
+
+  Rest := WfxToAtariPath(APath);
+  while (Rest <> '') and (Rest[1] = '/') do
+    Delete(Rest, 1, 1);
+  while (Rest <> '') and (Rest[Length(Rest)] = '/') do
+    Delete(Rest, Length(Rest), 1);
+
+  if Rest = '' then
+  begin
+    Result.Valid := True;
+    Result.IsRoot := True;
+    Exit;
+  end;
+
+  SlashPos := Pos('/', Rest);
+  if SlashPos > 0 then
+  begin
+    First := Copy(Rest, 1, SlashPos - 1);
+    Result.AtariPath := Copy(Rest, SlashPos + 1, MaxInt);
+  end
+  else
+  begin
+    First := Rest;
+    Result.AtariPath := '';
+  end;
+
+  Images := LoadImageList;
+  try
+    Idx := Images.IndexOfName(First);
+    if Idx < 0 then
+      Exit;
+    Result.Valid := True;
+    Result.ImageName := First;
+    Result.ImageFile := Images.ValueFromIndex[Idx];
+  finally
+    Images.Free;
+  end;
+end;
+
+{ Otwiera system plików obrazu wskazanego ścieżką. Zwraca nil, gdy nie da się. }
+function OpenImage(const APath: TWfxPath; out AFs: TAtariFileSystem): Boolean;
+begin
+  AFs := nil;
+  Result := False;
+  if not APath.Valid or APath.IsRoot or (APath.ImageFile = '') then
+    Exit;
+  try
+    AFs := OpenFileSystemFromFile(APath.ImageFile);
+    AFs.Image.FileName := APath.ImageFile;
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      AFs := nil;
+      Result := False;
+    end;
+  end;
+end;
+
+{ --- pomocnicze: czas i postęp ---------------------------------------------- }
+
+{ TDateTime -> FILETIME. Bez jednostki Windows: liczymy 100-nanosekundowe
+  jednostki od 1601-01-01, tak jak definiuje to FILETIME. }
+function DateTimeToWfxFileTime(ATimestamp: TDateTime): TWfxFileTime;
+const
+  { Dni między 1601-01-01 a 1899-12-30 (zerem TDateTime). }
+  DaysTo1899 = 109205;
+  HundredNsPerDay = Int64(864000000000);
+var
+  Value: Int64;
+begin
+  if ATimestamp = 0 then
+  begin
+    Result.dwLowDateTime := 0;
+    Result.dwHighDateTime := 0;
+    Exit;
+  end;
+  Value := Round((ATimestamp + DaysTo1899) * HundredNsPerDay);
+  Result.dwLowDateTime := LongWord(Value and $FFFFFFFF);
+  Result.dwHighDateTime := LongWord((Value shr 32) and $FFFFFFFF);
+end;
+
+function WfxFileTimeToDateTime(const AValue: TWfxFileTime): TDateTime;
+const
+  DaysTo1899 = 109205;
+  HundredNsPerDay = Int64(864000000000);
+var
+  Value: Int64;
+begin
+  Value := (Int64(AValue.dwHighDateTime) shl 32) or AValue.dwLowDateTime;
+  if Value = 0 then
+    Exit(0);
+  Result := (Value / HundredNsPerDay) - DaysTo1899;
+end;
+
+{ Zgłoszenie postępu; False oznacza, że użytkownik przerwał operację. }
+function ReportProgress(const ASource, ATarget: string;
+  APercent: Integer): Boolean;
+var
+  S, T: WideString;
+  SA, TA: AnsiString;
+begin
+  Result := True;
+  if Assigned(GProgressProcW) then
+  begin
+    S := WideString(ASource);
+    T := WideString(ATarget);
+    Result := GProgressProcW(GPluginNr, PWideChar(S), PWideChar(T), APercent) = 0;
+  end
+  else if Assigned(GProgressProc) then
+  begin
+    SA := AnsiString(ASource);
+    TA := AnsiString(ATarget);
+    Result := GProgressProc(GPluginNr, PAnsiChar(SA), PAnsiChar(TA),
+      APercent) = 0;
+  end;
+end;
+
+procedure LogMessage(AMsgType: Integer; const AText: string);
+var
+  W: WideString;
+  A: AnsiString;
+begin
+  if Assigned(GLogProcW) then
+  begin
+    W := WideString(AText);
+    GLogProcW(GPluginNr, AMsgType, PWideChar(W));
+  end
+  else if Assigned(GLogProc) then
+  begin
+    A := AnsiString(AText);
+    GLogProc(GPluginNr, AMsgType, PAnsiChar(A));
+  end;
+end;
+
+{ --- TWfxEnum --------------------------------------------------------------- }
+
+constructor TWfxEnum.Create;
+begin
+  inherited Create;
+  Names := TStringList.Create;
+  Index := 0;
+end;
+
+destructor TWfxEnum.Destroy;
+begin
+  Names.Free;
+  inherited Destroy;
+end;
+
+function TWfxEnum.Count: Integer;
+begin
+  if IsRootList then
+    Result := Names.Count
+  else
+    Result := Length(Entries);
+end;
+
+{ --- inicjalizacja ---------------------------------------------------------- }
+
+function FsInitW(PluginNr: Integer; pProgressProc: TWfxProgressProcW;
+  pLogProc: TWfxLogProcW; pRequestProc: TWfxRequestProcW): Integer; stdcall;
+begin
+  GPluginNr := PluginNr;
+  GProgressProcW := pProgressProc;
+  GLogProcW := pLogProc;
+  Result := 0;
+end;
+
+function FsInit(PluginNr: Integer; pProgressProc: TWfxProgressProc;
+  pLogProc: TWfxLogProc; pRequestProc: TWfxRequestProc): Integer; stdcall;
+begin
+  GPluginNr := PluginNr;
+  GProgressProc := pProgressProc;
+  GLogProc := pLogProc;
+  Result := 0;
+end;
+
+procedure FsGetDefRootName(DefRootName: PAnsiChar; maxlen: Integer); stdcall;
+var
+  Name: AnsiString;
+  Count: Integer;
+begin
+  Name := RootDisplayName;
+  Count := Length(Name);
+  if Count > maxlen - 1 then
+    Count := maxlen - 1;
+  Move(PAnsiChar(Name)^, DefRootName^, Count);
+  DefRootName[Count] := #0;
+end;
+
+procedure FsSetDefaultParams(dps: pFsDefaultParamStruct); stdcall;
+begin
+  if dps <> nil then
+    GIniPath := string(AnsiString(dps^.DefaultIniName));
+end;
+
+function FsDisconnectW(DisconnectRoot: PWideChar): Boolean; stdcall;
+begin
+  Result := True;
+end;
+
+function FsDisconnect(DisconnectRoot: PAnsiChar): Boolean; stdcall;
+begin
+  Result := True;
+end;
+
+{ --- listowanie ------------------------------------------------------------- }
+
+procedure FillFindDataW(const AEntry: TAtariDirEntry;
+  var AFindData: tWin32FindDataW);
+var
+  Name: WideString;
+  Count: Integer;
+begin
+  FillChar(AFindData, SizeOf(AFindData), 0);
+
+  if AEntry.IsDirectory then
+    AFindData.dwFileAttributes := FILE_ATTRIBUTE_DIRECTORY
+  else
+    AFindData.dwFileAttributes := FILE_ATTRIBUTE_NORMAL;
+  if afLocked in AEntry.Attrs then
+    AFindData.dwFileAttributes := AFindData.dwFileAttributes or
+      FILE_ATTRIBUTE_READONLY;
+  if afHidden in AEntry.Attrs then
+    AFindData.dwFileAttributes := AFindData.dwFileAttributes or
+      FILE_ATTRIBUTE_HIDDEN;
+
+  AFindData.nFileSizeLow := LongWord(AEntry.Size and $FFFFFFFF);
+  AFindData.nFileSizeHigh := LongWord(AEntry.Size shr 32);
+
+  if AEntry.HasTimestamp then
+  begin
+    AFindData.ftLastWriteTime := DateTimeToWfxFileTime(AEntry.Timestamp);
+    AFindData.ftCreationTime := AFindData.ftLastWriteTime;
+    AFindData.ftLastAccessTime := AFindData.ftLastWriteTime;
+  end;
+
+  Name := WideString(AEntry.Name);
+  Count := Length(Name);
+  if Count > WfxMaxPath - 1 then
+    Count := WfxMaxPath - 1;
+  if Count > 0 then
+    Move(PWideChar(Name)^, AFindData.cFileName[0], Count * SizeOf(WideChar));
+  AFindData.cFileName[Count] := #0;
+end;
+
+procedure FillRootEntryW(const AName: string; const AFile: string;
+  var AFindData: tWin32FindDataW);
+var
+  Name: WideString;
+  Count: Integer;
+  Rec: TSearchRec;
+begin
+  FillChar(AFindData, SizeOf(AFindData), 0);
+  { Każdy obraz jest w panelu katalogiem; lista obrazów jest zwykłym plikiem. }
+  if SameText(AName, ConfigEntryName) then
+    AFindData.dwFileAttributes := FILE_ATTRIBUTE_NORMAL
+  else
+    AFindData.dwFileAttributes := FILE_ATTRIBUTE_DIRECTORY;
+
+  if FindFirst(AFile, faAnyFile, Rec) = 0 then
+  begin
+    AFindData.nFileSizeLow := LongWord(Rec.Size and $FFFFFFFF);
+    AFindData.nFileSizeHigh := LongWord(Rec.Size shr 32);
+    AFindData.ftLastWriteTime := DateTimeToWfxFileTime(FileDateToDateTime(Rec.Time));
+    AFindData.ftCreationTime := AFindData.ftLastWriteTime;
+    AFindData.ftLastAccessTime := AFindData.ftLastWriteTime;
+    FindClose(Rec);
+  end;
+
+  Name := WideString(AName);
+  Count := Length(Name);
+  if Count > WfxMaxPath - 1 then
+    Count := WfxMaxPath - 1;
+  if Count > 0 then
+    Move(PWideChar(Name)^, AFindData.cFileName[0], Count * SizeOf(WideChar));
+  AFindData.cFileName[Count] := #0;
+end;
+
+function FsFindFirstW(Path: PWideChar; var FindData: tWin32FindDataW): TWfxHandle;
+  stdcall;
+var
+  Parsed: TWfxPath;
+  Enum: TWfxEnum;
+  Fs: TAtariFileSystem;
+  Images: TStringList;
+  I: Integer;
+begin
+  Result := WfxInvalidHandle;
+  Parsed := ParsePath(string(WideString(Path)));
+  if not Parsed.Valid then
+    Exit;
+
+  Enum := TWfxEnum.Create;
+  try
+    if Parsed.IsRoot then
+    begin
+      Enum.IsRootList := True;
+
+      { Pierwszy wpis to zawsze lista obrazów - także gdy jest pusta, bo wtedy
+        jest najbardziej potrzebna. }
+      if not FileExists(ResolveConfigPath) then
+        WriteConfigTemplate(ResolveConfigPath);
+      Enum.Names.Add(ConfigEntryName + '=' + ResolveConfigPath);
+
+      Images := LoadImageList;
+      try
+        for I := 0 to Images.Count - 1 do
+          Enum.Names.Add(Images[I]);
+      finally
+        Images.Free;
+      end;
+
+      if Enum.Names.Count = 1 then
+        LogMessage(msgtype_details,
+          'Lista obrazów jest pusta - dopisz ścieżki w ' + ConfigEntryName +
+          ' (F4), plik leży w ' + ResolveConfigPath);
+
+      FillRootEntryW(Enum.Names.Names[0], Enum.Names.ValueFromIndex[0], FindData);
+    end
+    else
+    begin
+      if not OpenImage(Parsed, Fs) then
+        Exit;
+      try
+        Enum.Entries := Fs.ListDirectory(Parsed.AtariPath);
+      finally
+        Fs.Free;
+      end;
+      if Length(Enum.Entries) = 0 then
+      begin
+        Enum.Free;
+        Exit;
+      end;
+      FillFindDataW(Enum.Entries[0], FindData);
+    end;
+
+    Enum.Index := 1;
+    Result := TWfxHandle(Enum);
+  except
+    on E: Exception do
+    begin
+      Enum.Free;
+      Result := WfxInvalidHandle;
+    end;
+  end;
+end;
+
+function FsFindNextW(Hdl: TWfxHandle; var FindData: tWin32FindDataW): Boolean;
+  stdcall;
+var
+  Enum: TWfxEnum;
+begin
+  Result := False;
+  Enum := TWfxEnum(Pointer(Hdl));
+  if Enum = nil then
+    Exit;
+  if Enum.Index >= Enum.Count then
+    Exit;
+
+  if Enum.IsRootList then
+    FillRootEntryW(Enum.Names.Names[Enum.Index],
+      Enum.Names.ValueFromIndex[Enum.Index], FindData)
+  else
+    FillFindDataW(Enum.Entries[Enum.Index], FindData);
+
+  Inc(Enum.Index);
+  Result := True;
+end;
+
+function FsFindClose(Hdl: TWfxHandle): Integer; stdcall;
+var
+  Enum: TWfxEnum;
+begin
+  Enum := TWfxEnum(Pointer(Hdl));
+  if Enum <> nil then
+    Enum.Free;
+  Result := 0;
+end;
+
+{ Wersje ANSI listowania - Double Commander i Total Commander wołają wariant
+  Unicode, ale interfejs wymaga obu. }
+function FsFindFirst(Path: PAnsiChar; var FindData: tWin32FindData): TWfxHandle;
+  stdcall;
+var
+  Wide: tWin32FindDataW;
+  W: WideString;
+  Ansi: AnsiString;
+  Count: Integer;
+begin
+  W := WideString(string(AnsiString(Path)));
+  Result := FsFindFirstW(PWideChar(W), Wide);
+  if Result = WfxInvalidHandle then
+    Exit;
+  Move(Wide, FindData, SizeOf(FindData) - SizeOf(FindData.cFileName) -
+    SizeOf(FindData.cAlternateFileName));
+  Ansi := AnsiString(string(WideString(Wide.cFileName)));
+  Count := Length(Ansi);
+  if Count > WfxMaxPath - 1 then
+    Count := WfxMaxPath - 1;
+  FillChar(FindData.cFileName, SizeOf(FindData.cFileName), 0);
+  if Count > 0 then
+    Move(PAnsiChar(Ansi)^, FindData.cFileName[0], Count);
+end;
+
+function FsFindNext(Hdl: TWfxHandle; var FindData: tWin32FindData): Boolean;
+  stdcall;
+var
+  Wide: tWin32FindDataW;
+  Ansi: AnsiString;
+  Count: Integer;
+begin
+  Result := FsFindNextW(Hdl, Wide);
+  if not Result then
+    Exit;
+  Move(Wide, FindData, SizeOf(FindData) - SizeOf(FindData.cFileName) -
+    SizeOf(FindData.cAlternateFileName));
+  Ansi := AnsiString(string(WideString(Wide.cFileName)));
+  Count := Length(Ansi);
+  if Count > WfxMaxPath - 1 then
+    Count := WfxMaxPath - 1;
+  FillChar(FindData.cFileName, SizeOf(FindData.cFileName), 0);
+  if Count > 0 then
+    Move(PAnsiChar(Ansi)^, FindData.cFileName[0], Count);
+end;
+
+{ --- kopiowanie z obrazu ---------------------------------------------------- }
+
+{ Czy ścieżka wskazuje wirtualny plik z listą obrazów w korzeniu. }
+function IsConfigEntry(const APath: string): Boolean;
+var
+  Rest: string;
+begin
+  Rest := WfxToAtariPath(APath);
+  while (Rest <> '') and (Rest[1] = '/') do
+    Delete(Rest, 1, 1);
+  Result := SameText(Rest, ConfigEntryName);
+end;
+
+function DoGetFile(const ARemote, ALocal: string; ACopyFlags: Integer): Integer;
+var
+  Parsed: TWfxPath;
+  Fs: TAtariFileSystem;
+  Data: TBytes;
+  Stream: TFileStream;
+  Entry: TAtariDirEntry;
+begin
+  { Lista obrazów: podglądana F3 i edytowana F4 jak zwykły plik tekstowy. }
+  if IsConfigEntry(ARemote) then
+  begin
+    if FileExists(ALocal) and ((ACopyFlags and FS_COPYFLAGS_OVERWRITE) = 0) then
+      Exit(FS_FILE_EXISTS);
+    if not FileExists(ResolveConfigPath) then
+      WriteConfigTemplate(ResolveConfigPath);
+    try
+      if not CopyFileContents(ResolveConfigPath, ALocal) then
+        Exit(FS_FILE_WRITEERROR);
+      Exit(FS_FILE_OK);
+    except
+      on E: Exception do
+        Exit(FS_FILE_WRITEERROR);
+    end;
+  end;
+
+  Parsed := ParsePath(ARemote);
+  if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
+    Exit(FS_FILE_NOTFOUND);
+
+  if FileExists(ALocal) and ((ACopyFlags and FS_COPYFLAGS_OVERWRITE) = 0) then
+    Exit(FS_FILE_EXISTS);
+
+  if not OpenImage(Parsed, Fs) then
+    Exit(FS_FILE_NOTFOUND);
+  try
+    try
+      if not Fs.FindEntry(Parsed.AtariPath, Entry) then
+        Exit(FS_FILE_NOTFOUND);
+      if Entry.IsDirectory then
+        Exit(FS_FILE_NOTSUPPORTED);
+
+      Data := Fs.ReadFile(Parsed.AtariPath);
+
+      if not ReportProgress(ARemote, ALocal, 0) then
+        Exit(FS_FILE_USERABORT);
+
+      Stream := TFileStream.Create(ALocal, fmCreate);
+      try
+        if Length(Data) > 0 then
+          Stream.WriteBuffer(Data[0], Length(Data));
+      finally
+        Stream.Free;
+      end;
+
+      { Data pliku na dysku hosta zgodna z tą w obrazie - o ile FS ją miał. }
+      if Entry.HasTimestamp then
+        FileSetDate(ALocal, DateTimeToFileDate(Entry.Timestamp));
+
+      if not ReportProgress(ARemote, ALocal, 100) then
+        Exit(FS_FILE_USERABORT);
+      Result := FS_FILE_OK;
+    except
+      on E: EAtariFsNotFound do
+        Result := FS_FILE_NOTFOUND;
+      on E: EAtariFsError do
+        Result := FS_FILE_READERROR;
+      on E: Exception do
+        Result := FS_FILE_WRITEERROR;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+function FsGetFileW(RemoteName, LocalName: PWideChar; CopyFlags: Integer;
+  RemoteInfo: pRemoteInfo): Integer; stdcall;
+begin
+  Result := DoGetFile(string(WideString(RemoteName)),
+    string(WideString(LocalName)), CopyFlags);
+end;
+
+function FsGetFile(RemoteName, LocalName: PAnsiChar; CopyFlags: Integer;
+  RemoteInfo: pRemoteInfo): Integer; stdcall;
+begin
+  Result := DoGetFile(string(AnsiString(RemoteName)),
+    string(AnsiString(LocalName)), CopyFlags);
+end;
+
+{ --- kopiowanie do obrazu --------------------------------------------------- }
+
+function DoPutFile(const ALocal, ARemote: string; ACopyFlags: Integer): Integer;
+var
+  Parsed: TWfxPath;
+  Fs: TAtariFileSystem;
+  Data: TBytes;
+  Stream: TFileStream;
+  Parent, Name, Target: string;
+  Entry: TAtariDirEntry;
+  Age: TDateTime;
+begin
+  if not FileExists(ALocal) then
+    Exit(FS_FILE_NOTFOUND);
+
+  { Zapisana lista obrazów wraca na dysk - po odświeżeniu panelu widać nowe
+    obrazy. }
+  if IsConfigEntry(ARemote) then
+  begin
+    try
+      if not CopyFileContents(ALocal, ResolveConfigPath) then
+        Exit(FS_FILE_WRITEERROR);
+      Exit(FS_FILE_OK);
+    except
+      on E: Exception do
+        Exit(FS_FILE_WRITEERROR);
+    end;
+  end;
+
+  Parsed := ParsePath(ARemote);
+  if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
+    Exit(FS_FILE_NOTFOUND);
+
+  if not OpenImage(Parsed, Fs) then
+    Exit(FS_FILE_WRITEERROR);
+  try
+    try
+      { Nazwa z hosta prawie nigdy nie jest nazwą 8.3 - reguły zna system
+        plików obrazu. }
+      if not SplitPathParent(Parsed.AtariPath, Parent, Name) then
+        Exit(FS_FILE_WRITEERROR);
+      Target := CombineAtariPath(Parent, Fs.MakeValidName(Name));
+
+      if Fs.FindEntry(Target, Entry) and
+        ((ACopyFlags and FS_COPYFLAGS_OVERWRITE) = 0) then
+        Exit(FS_FILE_EXISTS);
+
+      Stream := TFileStream.Create(ALocal, fmOpenRead or fmShareDenyWrite);
+      try
+        Data := nil;
+        SetLength(Data, Stream.Size);
+        if Stream.Size > 0 then
+          Stream.ReadBuffer(Data[0], Stream.Size);
+      finally
+        Stream.Free;
+      end;
+
+      if not ReportProgress(ALocal, ARemote, 0) then
+        Exit(FS_FILE_USERABORT);
+
+      Fs.WriteFile(Target, Data, True);
+
+      { Zachowanie daty pliku z dysku - SpartaDOS ją przechowuje, DOS 2.x nie. }
+      Age := 0;
+      if FileAge(ALocal) <> -1 then
+        Age := FileDateToDateTime(FileAge(ALocal));
+      if Age <> 0 then
+        Fs.SetTimestamp(Target, Age);
+
+      Fs.Save;
+
+      if (ACopyFlags and FS_COPYFLAGS_MOVE) <> 0 then
+        SysUtils.DeleteFile(ALocal);
+
+      if not ReportProgress(ALocal, ARemote, 100) then
+        Exit(FS_FILE_USERABORT);
+      Result := FS_FILE_OK;
+    except
+      on E: EAtariFsFull do
+        Result := FS_FILE_WRITEERROR;
+      on E: EAtariFsError do
+        Result := FS_FILE_WRITEERROR;
+      on E: Exception do
+        Result := FS_FILE_READERROR;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+function FsPutFileW(LocalName, RemoteName: PWideChar;
+  CopyFlags: Integer): Integer; stdcall;
+begin
+  Result := DoPutFile(string(WideString(LocalName)),
+    string(WideString(RemoteName)), CopyFlags);
+end;
+
+function FsPutFile(LocalName, RemoteName: PAnsiChar;
+  CopyFlags: Integer): Integer; stdcall;
+begin
+  Result := DoPutFile(string(AnsiString(LocalName)),
+    string(AnsiString(RemoteName)), CopyFlags);
+end;
+
+{ --- zmiana nazwy i przenoszenie w obrazie ---------------------------------- }
+
+function DoRenMovFile(const AOld, ANew: string;
+  AMove, AOverwrite: Boolean): Integer;
+var
+  OldParsed, NewParsed: TWfxPath;
+  Fs: TAtariFileSystem;
+  OldParent, OldName, NewParent, NewName, Target: string;
+  Entry: TAtariDirEntry;
+  Data: TBytes;
+begin
+  OldParsed := ParsePath(AOld);
+  NewParsed := ParsePath(ANew);
+  if not OldParsed.Valid or not NewParsed.Valid then
+    Exit(FS_FILE_NOTFOUND);
+  if OldParsed.IsRoot or NewParsed.IsRoot then
+    Exit(FS_FILE_NOTSUPPORTED);
+
+  { Przenoszenie między dwoma różnymi obrazami menedżer plików rozwiązuje sam,
+    przez pobranie i wysłanie pliku. }
+  if not SameText(OldParsed.ImageFile, NewParsed.ImageFile) then
+    Exit(FS_FILE_NOTSUPPORTED);
+
+  if not OpenImage(OldParsed, Fs) then
+    Exit(FS_FILE_NOTFOUND);
+  try
+    try
+      if not Fs.FindEntry(OldParsed.AtariPath, Entry) then
+        Exit(FS_FILE_NOTFOUND);
+      if Entry.IsDirectory then
+        { Katalogi menedżer plików przenosi sam: tworzy nowy, przenosi
+          zawartość, usuwa stary. }
+        Exit(FS_FILE_NOTSUPPORTED);
+
+      if not SplitPathParent(OldParsed.AtariPath, OldParent, OldName) then
+        Exit(FS_FILE_NOTFOUND);
+      if not SplitPathParent(NewParsed.AtariPath, NewParent, NewName) then
+        Exit(FS_FILE_WRITEERROR);
+
+      NewName := Fs.MakeValidName(NewName);
+      Target := CombineAtariPath(NewParent, NewName);
+
+      if Fs.FindEntry(Target, Entry) and not AOverwrite then
+        Exit(FS_FILE_EXISTS);
+
+      if NormalizePath(OldParent) = NormalizePath(NewParent) then
+      begin
+        { Ta sama gałąź katalogu - wystarczy podmienić nazwę we wpisie. }
+        if AMove then
+          Fs.Rename(OldParsed.AtariPath, Target)
+        else
+        begin
+          Data := Fs.ReadFile(OldParsed.AtariPath);
+          Fs.WriteFile(Target, Data, True);
+        end;
+      end
+      else
+      begin
+        { Inny katalog: przepisujemy plik i - przy przenoszeniu - usuwamy stary.
+          Rdzeń nie ma dziś przenoszenia wpisu między katalogami, a przepisanie
+          danych jest poprawne i bezpieczne. }
+        Data := Fs.ReadFile(OldParsed.AtariPath);
+        Fs.WriteFile(Target, Data, True);
+        if AMove then
+          Fs.DeleteFile(OldParsed.AtariPath);
+      end;
+
+      Fs.Save;
+      Result := FS_FILE_OK;
+    except
+      on E: EAtariFsFull do
+        Result := FS_FILE_WRITEERROR;
+      on E: EAtariFsNotFound do
+        Result := FS_FILE_NOTFOUND;
+      on E: EAtariFsError do
+        Result := FS_FILE_WRITEERROR;
+      on E: Exception do
+        Result := FS_FILE_WRITEERROR;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+function FsRenMovFileW(OldName, NewName: PWideChar; Move, OverWrite: Boolean;
+  RemoteInfo: pRemoteInfo): Integer; stdcall;
+begin
+  Result := DoRenMovFile(string(WideString(OldName)),
+    string(WideString(NewName)), Move, OverWrite);
+end;
+
+function FsRenMovFile(OldName, NewName: PAnsiChar; Move, OverWrite: Boolean;
+  RemoteInfo: pRemoteInfo): Integer; stdcall;
+begin
+  Result := DoRenMovFile(string(AnsiString(OldName)),
+    string(AnsiString(NewName)), Move, OverWrite);
+end;
+
+{ --- usuwanie i katalogi ---------------------------------------------------- }
+
+function DoDeleteFile(const ARemote: string): Boolean;
+var
+  Parsed: TWfxPath;
+  Fs: TAtariFileSystem;
+  Entry: TAtariDirEntry;
+begin
+  Result := False;
+  { Lista obrazów jest konfiguracją, nie plikiem do usunięcia z panelu. }
+  if IsConfigEntry(ARemote) then
+    Exit;
+  Parsed := ParsePath(ARemote);
+  if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
+    Exit;
+  if not OpenImage(Parsed, Fs) then
+    Exit;
+  try
+    try
+      if not Fs.FindEntry(Parsed.AtariPath, Entry) then
+        Exit;
+      if Entry.IsDirectory then
+        Exit;
+      if afLocked in Entry.Attrs then
+        Fs.SetLocked(Parsed.AtariPath, False);
+      Fs.DeleteFile(Parsed.AtariPath);
+      Fs.Save;
+      Result := True;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+function FsDeleteFileW(RemoteName: PWideChar): Boolean; stdcall;
+begin
+  Result := DoDeleteFile(string(WideString(RemoteName)));
+end;
+
+function FsDeleteFile(RemoteName: PAnsiChar): Boolean; stdcall;
+begin
+  Result := DoDeleteFile(string(AnsiString(RemoteName)));
+end;
+
+function DoRemoveDir(const ARemote: string): Boolean;
+var
+  Parsed: TWfxPath;
+  Fs: TAtariFileSystem;
+begin
+  Result := False;
+  Parsed := ParsePath(ARemote);
+  if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
+    Exit;
+  if not OpenImage(Parsed, Fs) then
+    Exit;
+  try
+    try
+      Fs.RemoveDirectory(Parsed.AtariPath);
+      Fs.Save;
+      Result := True;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+function FsRemoveDirW(RemoteName: PWideChar): Boolean; stdcall;
+begin
+  Result := DoRemoveDir(string(WideString(RemoteName)));
+end;
+
+function FsRemoveDir(RemoteName: PAnsiChar): Boolean; stdcall;
+begin
+  Result := DoRemoveDir(string(AnsiString(RemoteName)));
+end;
+
+function DoMkDir(const APath: string): Boolean;
+var
+  Parsed: TWfxPath;
+  Fs: TAtariFileSystem;
+  Parent, Name, Target: string;
+begin
+  Result := False;
+  Parsed := ParsePath(APath);
+  if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
+    Exit;
+  if not OpenImage(Parsed, Fs) then
+    Exit;
+  try
+    try
+      if not SplitPathParent(Parsed.AtariPath, Parent, Name) then
+        Exit;
+      Target := CombineAtariPath(Parent, Fs.MakeValidName(Name));
+      Fs.CreateDirectory(Target);
+      Fs.Save;
+      Result := True;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+function FsMkDirW(Path: PWideChar): Boolean; stdcall;
+begin
+  Result := DoMkDir(string(WideString(Path)));
+end;
+
+function FsMkDir(Path: PAnsiChar): Boolean; stdcall;
+begin
+  Result := DoMkDir(string(AnsiString(Path)));
+end;
+
+{ --- atrybuty i daty -------------------------------------------------------- }
+
+function DoSetAttr(const ARemote: string; ANewAttr: Integer): Boolean;
+var
+  Parsed: TWfxPath;
+  Fs: TAtariFileSystem;
+begin
+  Result := False;
+  Parsed := ParsePath(ARemote);
+  if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
+    Exit;
+  if not OpenImage(Parsed, Fs) then
+    Exit;
+  try
+    try
+      { Z atrybutów Windows sensownie mapuje się tylko "tylko do odczytu" -
+        na atarowską blokadę pliku. }
+      Fs.SetLocked(Parsed.AtariPath,
+        (ANewAttr and FILE_ATTRIBUTE_READONLY) <> 0);
+      Fs.Save;
+      Result := True;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+function FsSetAttrW(RemoteName: PWideChar; NewAttr: Integer): Boolean; stdcall;
+begin
+  Result := DoSetAttr(string(WideString(RemoteName)), NewAttr);
+end;
+
+function FsSetAttr(RemoteName: PAnsiChar; NewAttr: Integer): Boolean; stdcall;
+begin
+  Result := DoSetAttr(string(AnsiString(RemoteName)), NewAttr);
+end;
+
+function DoSetTime(const ARemote: string; ALastWrite: PWfxFileTime): Boolean;
+var
+  Parsed: TWfxPath;
+  Fs: TAtariFileSystem;
+  Stamp: TDateTime;
+begin
+  Result := False;
+  if ALastWrite = nil then
+    Exit;
+  Parsed := ParsePath(ARemote);
+  if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
+    Exit;
+  if not OpenImage(Parsed, Fs) then
+    Exit;
+  try
+    try
+      Stamp := WfxFileTimeToDateTime(ALastWrite^);
+      if Stamp = 0 then
+        Exit;
+      { DOS 2.x nie ma pola daty - SetTimestamp zwróci wtedy False i menedżer
+        plików dowie się, że tego nie zrobiliśmy. }
+      Result := Fs.SetTimestamp(Parsed.AtariPath, Stamp);
+      if Result then
+        Fs.Save;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+function FsSetTimeW(RemoteName: PWideChar; CreationTime, LastAccessTime,
+  LastWriteTime: PWfxFileTime): Boolean; stdcall;
+begin
+  Result := DoSetTime(string(WideString(RemoteName)), LastWriteTime);
+end;
+
+function FsSetTime(RemoteName: PAnsiChar; CreationTime, LastAccessTime,
+  LastWriteTime: PWfxFileTime): Boolean; stdcall;
+begin
+  Result := DoSetTime(string(AnsiString(RemoteName)), LastWriteTime);
+end;
+
+{ --- uruchamianie ----------------------------------------------------------- }
+
+function DoExecuteFile(const ARemote, AVerb: string): Integer;
+var
+  Parsed: TWfxPath;
+begin
+  Parsed := ParsePath(ARemote);
+  if not Parsed.Valid then
+    Exit(FS_EXEC_ERROR);
+
+  if SameText(AVerb, 'open') then
+    { Menedżer plików ma pobrać plik do katalogu tymczasowego i otworzyć go
+      skojarzonym programem - dokładnie to, czego oczekuje użytkownik po Enter. }
+    Result := FS_EXEC_YOURSELF
+  else
+    Result := FS_EXEC_ERROR;
+end;
+
+function FsExecuteFileW(MainWin: TWfxHandle; RemoteName, Verb: PWideChar): Integer;
+  stdcall;
+begin
+  Result := DoExecuteFile(string(WideString(RemoteName)),
+    string(WideString(Verb)));
+end;
+
+function FsExecuteFile(MainWin: TWfxHandle; RemoteName, Verb: PAnsiChar): Integer;
+  stdcall;
+begin
+  Result := DoExecuteFile(string(AnsiString(RemoteName)),
+    string(AnsiString(Verb)));
+end;
+
+{ --- własne kolumny --------------------------------------------------------- }
+
+const
+  { Kolumny widoczne w panelu poza standardowymi. Tego właśnie nie da się
+    zrobić we wtyczce pakującej. }
+  FieldNames: array [0 .. 4] of string = (
+    'Sektor startowy',
+    'Sektorow',
+    'System plikow',
+    'Linki 16-bit',
+    'Atrybuty Atari');
+  FieldTypes: array [0 .. 4] of Integer = (
+    ft_numeric_32,
+    ft_numeric_32,
+    ft_stringw,
+    ft_boolean,
+    ft_stringw);
+
+procedure CopyToAnsi(const AText: string; ADest: PAnsiChar; AMaxLen: Integer);
+var
+  Ansi: AnsiString;
+  Count: Integer;
+begin
+  { Wtyczka nie ma prawa wywalić menedżera plików, więc nie zakładamy, że bufor
+    zawsze istnieje. }
+  if (ADest = nil) or (AMaxLen <= 0) then
+    Exit;
+  Ansi := AnsiString(AText);
+  Count := Length(Ansi);
+  if Count > AMaxLen - 1 then
+    Count := AMaxLen - 1;
+  if Count > 0 then
+    Move(PAnsiChar(Ansi)^, ADest^, Count);
+  ADest[Count] := #0;
+end;
+
+function FsContentGetSupportedField(FieldIndex: Integer;
+  FieldName, Units: PAnsiChar; maxlen: Integer): Integer; stdcall;
+begin
+  if (FieldIndex < Low(FieldNames)) or (FieldIndex > High(FieldNames)) then
+    Exit(ft_nomorefields);
+  CopyToAnsi(FieldNames[FieldIndex], FieldName, maxlen);
+  CopyToAnsi('', Units, maxlen);
+  Result := FieldTypes[FieldIndex];
+end;
+
+function GetFieldValue(const ARemote: string; AFieldIndex: Integer;
+  AFieldValue: Pointer; AMaxLen: Integer): Integer;
+var
+  Parsed: TWfxPath;
+  Fs: TAtariFileSystem;
+  Entry: TAtariDirEntry;
+  Text: string;
+  Wide: WideString;
+  Count: Integer;
+begin
+  if (AFieldValue = nil) or (AMaxLen <= 0) then
+    Exit(ft_fieldempty);
+  Parsed := ParsePath(ARemote);
+  if not Parsed.Valid or Parsed.IsRoot then
+    Exit(ft_fieldempty);
+  if not OpenImage(Parsed, Fs) then
+    Exit(ft_fileerror);
+  try
+    try
+      { Kolumna "system plików" ma sens także dla samego obrazu. }
+      if AFieldIndex = 2 then
+      begin
+        Text := Fs.TypeName;
+        Wide := WideString(Text);
+        Count := Length(Wide);
+        if Count > (AMaxLen div SizeOf(WideChar)) - 1 then
+          Count := (AMaxLen div SizeOf(WideChar)) - 1;
+        if Count > 0 then
+          Move(PWideChar(Wide)^, AFieldValue^, Count * SizeOf(WideChar));
+        PWideChar(AFieldValue)[Count] := #0;
+        Exit(ft_stringw);
+      end;
+
+      if (Parsed.AtariPath = '') or not Fs.FindEntry(Parsed.AtariPath, Entry) then
+        Exit(ft_fieldempty);
+
+      case AFieldIndex of
+        0:
+          begin
+            PInteger(AFieldValue)^ := Integer(Entry.FirstSector);
+            Result := ft_numeric_32;
+          end;
+        1:
+          begin
+            PInteger(AFieldValue)^ := Integer(Entry.SizeSectors);
+            Result := ft_numeric_32;
+          end;
+        3:
+          begin
+            PInteger(AFieldValue)^ := Ord(af16BitLinks in Entry.Attrs);
+            Result := ft_boolean;
+          end;
+        4:
+          begin
+            Text := '';
+            if afLocked in Entry.Attrs then
+              Text := Text + 'zablokowany ';
+            if afHidden in Entry.Attrs then
+              Text := Text + 'ukryty ';
+            if afArchived in Entry.Attrs then
+              Text := Text + 'archiwalny ';
+            if af16BitLinks in Entry.Attrs then
+              Text := Text + '16-bit ';
+            Text := Trim(Text);
+            if Text = '' then
+              Exit(ft_fieldempty);
+            Wide := WideString(Text);
+            Count := Length(Wide);
+            if Count > (AMaxLen div SizeOf(WideChar)) - 1 then
+              Count := (AMaxLen div SizeOf(WideChar)) - 1;
+            if Count > 0 then
+              Move(PWideChar(Wide)^, AFieldValue^, Count * SizeOf(WideChar));
+            PWideChar(AFieldValue)[Count] := #0;
+            Result := ft_stringw;
+          end;
+      else
+        Result := ft_nosuchfield;
+      end;
+    except
+      on E: Exception do
+        Result := ft_fileerror;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+function FsContentGetValueW(FileName: PWideChar; FieldIndex, UnitIndex: Integer;
+  FieldValue: Pointer; maxlen, Flags: Integer): Integer; stdcall;
+begin
+  Result := GetFieldValue(string(WideString(FileName)), FieldIndex, FieldValue,
+    maxlen);
+end;
+
+function FsContentGetValue(FileName: PAnsiChar; FieldIndex, UnitIndex: Integer;
+  FieldValue: Pointer; maxlen, Flags: Integer): Integer; stdcall;
+begin
+  Result := GetFieldValue(string(AnsiString(FileName)), FieldIndex, FieldValue,
+    maxlen);
+end;
+
+end.

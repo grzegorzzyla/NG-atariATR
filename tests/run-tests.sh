@@ -293,8 +293,41 @@ fi
 echo "  niepowodzenia: $FAIL5"
 echo
 
+# --- 6. Wtyczka WFX (system plików) -------------------------------------------
+echo "== Test 6: wtyczka WFX =="
+FAIL6=0
+if ls "$ROOT"/test-images/*16m*.atr >/dev/null 2>&1; then
+    "$ROOT/build/build-wfx-native.sh" >/dev/null 2>&1 || FAIL6=1
+    if [ "$FAIL6" = "0" ]; then
+        # Wtyczka bierze listę obrazów z pliku wskazanego zmienną - harness
+        # przygotowuje go sam.
+        set --
+        for IMG in "$ROOT"/test-images/*16m*.atr; do
+            cp "$IMG" "$TMP/" && set -- "$@" "$TMP/$(basename "$IMG")"
+        done
+        if ATRWFX_CONFIG="$TMP/wfx-images.txt" "$ROOT/bin/wfx-harness" "$@" \
+                >"$TMP/wfx.log" 2>&1; then
+            grep -c '^  OK' "$TMP/wfx.log" | sed 's/^/  sprawdzeń OK: /'
+        else
+            FAIL6=1
+            grep -E '^  BŁĄD|Sprawdzeń' "$TMP/wfx.log" | sed 's/^/  /'
+        fi
+        if "$ROOT/bin/wfx-loadcheck" "$ROOT/bin/AtrWfx.wfx" \
+                >"$TMP/wfxload.log" 2>&1; then
+            echo "  wczytanie dynamiczne: OK"
+        else
+            FAIL6=$((FAIL6 + 1))
+            grep -E '^  BŁĄD|WYNIK' "$TMP/wfxload.log" | sed 's/^/  /'
+        fi
+    fi
+else
+    echo "  pominięto - brak obrazów w test-images/"
+fi
+echo "  niepowodzenia: $FAIL6"
+echo
+
 if [ "$FAIL1" -gt 0 ] || [ "$DIFF" -gt 0 ] || [ "$FAIL3" -gt 0 ] || \
-   [ "$FAIL3B" -gt 0 ] || [ "$FAIL5" -gt 0 ]; then
+   [ "$FAIL3B" -gt 0 ] || [ "$FAIL5" -gt 0 ] || [ "$FAIL6" -gt 0 ]; then
     echo "WYNIK: NIEPOWODZENIE"
     exit 1
 fi

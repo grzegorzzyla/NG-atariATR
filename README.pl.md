@@ -169,6 +169,44 @@ plików w ogóle ją wywołał.
 > do tej samej paczki i ustaw na niego `file=`; wtedy 64-bitowy TC sam wybierze
 > `.wcx64` z tego archiwum.
 
+### Dwie wtyczki, różne zadania
+
+Wtyczka pakująca powyżej jest tym, czego chcesz do „widzę `.atr`, chcę zajrzeć
+do środka". Druga, **wtyczka systemu plików** (WFX), dodaje to, na co interfejs
+archiwów nie ma po prostu żadnych funkcji:
+
+| | Pakująca (WCX) | System plików (WFX) |
+|---|---|---|
+| Wejście w `.atr` z panelu | tak | nie — obrazy bierze z listy |
+| Przeglądanie, kopiowanie, usuwanie | tak | tak |
+| Tworzenie katalogu | tak | tak |
+| **Zmiana nazwy** (`F2`) | nie | tak |
+| **Przenoszenie w obrębie obrazu** | nie | tak |
+| **Atrybuty** (blokada Atari ↔ tylko do odczytu) | nie | tak |
+| **Daty plików** (SpartaDOS) | nie | tak |
+| **Dodatkowe kolumny w panelu** (sektor startowy, liczba sektorów, system plików, flagi Atari) | nie | tak |
+
+Instaluje się ją tak samo (`AtrWfx.wfx64` dla 64-bitowego Total Commandera,
+`build/build-wfx-native.sh` dla natywnej `AtrWfx.wfx` w Double Commanderze).
+Pojawia się wtedy jako **Atari ATR** wśród połączeń sieciowych.
+
+Wtyczka systemu plików nie jest przyklejona do klikniętego pliku, więc musi
+wiedzieć, które obrazy pokazać. Po wejściu znajdziesz w niej jeden plik,
+`_LISTA-OBRAZOW.TXT`: `F3` podgląda go (w pierwszym wierszu jest jego ścieżka na
+dysku), `F4` edytuje. Po zapisaniu odśwież panel. Jedna pozycja na wiersz — plik
+obrazu albo katalog, wtedy pokazane zostaną wszystkie `.atr`/`.xfd` z niego:
+
+```
+C:\Atari\obrazy
+C:\Atari\gry\labyrinth.atr
+```
+
+Zmienna `ATRWFX_CONFIG` pozwala trzymać tę listę gdzie indziej.
+
+Katalogi przenosi sam menedżer plików (tworzy, przenosi zawartość, usuwa), więc
+przeniesienie całego katalogu jednym wywołaniem zgłasza „nieobsługiwane" —
+efekt jest ten sam.
+
 ### Double Commander (macOS, Linux)
 
 Ta sama wtyczka działa w [Double Commanderze](https://doublecmd.github.io/), który
@@ -326,7 +364,9 @@ src/core/                 rdzeń — czysty Pascal, bez zależności graficznych
   Atari.RawInfo.pas         opis obrazów, w których nie ma systemu plików
   Atari.DosInstall.pas      przeniesienie DOS-a z obrazu wzorcowego
 src/cli/atrtool.dpr       narzędzie konsolowe
-src/plugin/               wtyczka WCX do Total Commandera
+src/plugin/               wtyczki do Total Commandera / Double Commandera
+  WcxHead.pas, AtrWcxImpl.pas, AtrWcx.lpr      wtyczka pakująca
+  WfxHead.pas, AtrWfxImpl.pas, AtrWfx.lpr      wtyczka systemu plików
 docs/FORMATS.md           notatki o formatach ze specyfikacji i pomiarów
 build/                    skrypty budowania, w tym make-release.sh
 .github/workflows/        CI i budowanie wydań na każdą platformę

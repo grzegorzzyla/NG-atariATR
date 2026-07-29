@@ -1,0 +1,5 @@
+[plugininstall]
+description=Obrazy dyskietek Atari 8-bit jako system plikow (zmiana nazwy, atrybuty, daty)
+type=wfx
+file=AtrWfx.wfx64
+defaultdir=plugin\wfx\atrwfx

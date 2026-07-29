@@ -166,6 +166,45 @@ whether the file manager called the plugin at all.
 > package and point `file=` at it; a 64-bit TC then picks the `.wcx64` from the
 > same archive by itself.
 
+### Two plugins, different jobs
+
+The packer plugin above is the one you want for "I see an `.atr`, let me look
+inside". A second, **file system plugin** (WFX) adds what the archive interface
+simply has no functions for:
+
+| | Packer (WCX) | File system (WFX) |
+|---|---|---|
+| Enter an `.atr` from the panel | yes | no — images come from a list |
+| Browse, copy in/out, delete | yes | yes |
+| Create directory | yes | yes |
+| **Rename** (`F2`) | no | yes |
+| **Move within the image** | no | yes |
+| **Set attributes** (Atari lock ↔ read-only) | no | yes |
+| **Set file dates** (SpartaDOS) | no | yes |
+| **Extra panel columns** (start sector, sector count, file system, Atari flags) | no | yes |
+
+Install it the same way (`AtrWfx.wfx64` for 64-bit Total Commander,
+`build/build-wfx-native.sh` for a native `AtrWfx.wfx` under Double Commander).
+It then appears as **Atari ATR** among network connections.
+
+Because a file system plugin is not tied to a clicked file, it needs to know
+which images to show. Enter it and you will find one file, `_LISTA-OBRAZOW.TXT`:
+press `F3` to read it (its first line tells you where it lives on disk) or `F4`
+to edit it, then refresh the panel. One entry per line — either an image file or
+a directory, in which case every `.atr`/`.xfd` inside is listed:
+
+```
+C:\Atari\images
+C:\Atari\games\labyrinth.atr
+```
+
+`ATRWFX_CONFIG` overrides the location of that list if you prefer to keep it
+elsewhere.
+
+Directories are moved by the file manager itself (create, move contents, remove),
+so moving a whole directory in one call reports "not supported" — the end result
+is the same.
+
 ### Double Commander (macOS, Linux)
 
 The same plugin works in [Double Commander](https://doublecmd.github.io/), which
@@ -320,7 +359,9 @@ src/core/                 engine — plain Pascal, no GUI dependencies
   Atari.RawInfo.pas         description of images that have no file system
   Atari.DosInstall.pas      transplanting a DOS from a template image
 src/cli/atrtool.dpr       command line tool
-src/plugin/               Total Commander WCX plugin
+src/plugin/               plugins for Total Commander / Double Commander
+  WcxHead.pas, AtrWcxImpl.pas, AtrWcx.lpr      packer plugin
+  WfxHead.pas, AtrWfxImpl.pas, AtrWfx.lpr      file system plugin
 docs/FORMATS.md           format notes gathered from specs and measurements (Polish)
 build/                    build scripts, including make-release.sh
 .github/workflows/        CI and per-platform release builds

@@ -165,6 +165,8 @@ type
     procedure RemoveDirectory(const APath: string); override;
     procedure Rename(const AOldPath, ANewPath: string); override;
     procedure SetLocked(const APath: string; ALocked: Boolean); override;
+    function SetTimestamp(const APath: string; ATimestamp: TDateTime): Boolean;
+      override;
 
     { Sector mapa pliku ładowanego przy starcie systemu. SDFS trzyma ją wprost
       w superbloku, więc uczynienie obrazu bootowalnym sprowadza się do
@@ -1410,6 +1412,41 @@ begin
     Status := Status and not sfsProtected;
   SetEntryStatusAt(DirMap, Offset, Status);
   BumpSequence;
+end;
+
+function TSpartaFileSystem.SetTimestamp(const APath: string;
+  ATimestamp: TDateTime): Boolean;
+var
+  Parent, Name: string;
+  DirMap, Map: LongWord;
+  Offset: Int64;
+  Status: Byte;
+  Stamp: TBytes;
+  Year, Month, Day, Hour, Minute, Second, MSec: Word;
+begin
+  CheckWriteSupported;
+  Result := False;
+  if not SplitPathParent(APath, Parent, Name) then
+    Exit;
+  DirMap := ResolveDirMap(Parent);
+  Offset := EntryOffsetByName(DirMap, Name, Status, Map);
+  if Offset < 0 then
+    raise EAtariFsNotFound.CreateFmt('Nie ma "%s"', [APath]);
+
+  DecodeDate(ATimestamp, Year, Month, Day);
+  DecodeTime(ATimestamp, Hour, Minute, Second, MSec);
+
+  Stamp := nil;
+  SetLength(Stamp, 6);
+  Stamp[0] := Byte(Day);
+  Stamp[1] := Byte(Month);
+  Stamp[2] := Byte(Year mod 100);
+  Stamp[3] := Byte(Hour);
+  Stamp[4] := Byte(Minute);
+  Stamp[5] := Byte(Second);
+  WriteAt(DirMap, Offset + SfsEntryDate, Stamp, 6);
+  BumpSequence;
+  Result := True;
 end;
 
 { --- formatowanie ----------------------------------------------------------- }

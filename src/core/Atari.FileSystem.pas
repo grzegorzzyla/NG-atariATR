@@ -108,6 +108,10 @@ type
     procedure RemoveDirectory(const APath: string); virtual;
     procedure Rename(const AOldPath, ANewPath: string); virtual;
     procedure SetLocked(const APath: string; ALocked: Boolean); virtual;
+    { Ustawienie daty i czasu pliku. Zwraca False, gdy system plików ich nie
+      przechowuje - DOS 2.x nie ma w ogóle pola daty, SpartaDOS ma. }
+    function SetTimestamp(const APath: string; ATimestamp: TDateTime): Boolean;
+      virtual;
 
     { Zapisanie zmodyfikowanego obrazu na dysk. }
     procedure Save(const AFileName: string = '');
@@ -558,6 +562,13 @@ end;
 procedure TAtariFileSystem.SetLocked(const APath: string; ALocked: Boolean);
 begin
   raise EAtariFsError.CreateFmt('%s: atrybuty nie są obsługiwane', [TypeName]);
+end;
+
+function TAtariFileSystem.SetTimestamp(const APath: string;
+  ATimestamp: TDateTime): Boolean;
+begin
+  { Domyślnie: system plików nie przechowuje dat. }
+  Result := False;
 end;
 
 procedure TAtariFileSystem.Save(const AFileName: string);
