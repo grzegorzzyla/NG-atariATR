@@ -136,7 +136,12 @@ Grab `AtrWcx-X.Y.zip` from the [Releases](../../releases) page (or build it
 yourself — see [Building](#building)) and drag it onto a Total Commander
 window: the bundled `pluginst.inf` makes TC offer to install it. Then
 `Ctrl+PgDn` on an `.atr` file enters the image, `F5`/`F6` copy files in and out,
-and `F8` deletes them.
+`F7` creates a directory and `F8` deletes.
+
+Copying a whole directory into an image preserves its structure: every path
+component is converted to a valid 8.3 name for the target file system
+(`Moje Gry/Level 1/dane.dat` becomes `MOJEGRY/LEVEL1/DANE.DAT`), and missing
+directories are created along the way — empty ones included.
 
 The plugin browses the full subdirectory tree of MyDOS and SpartaDOS images,
 extracts and adds files (including into subdirectories), deletes them, and

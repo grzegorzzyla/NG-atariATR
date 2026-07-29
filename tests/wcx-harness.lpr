@@ -442,6 +442,49 @@ begin
       Format('wszystkie trudne nazwy trafiły na obraz (%d z %d)',
       [Res, Length(TrickyNames)]));
 
+    { Kopiowanie katalogu z dysku: menedżer plików podaje ścieżki względne,
+      a nie same nazwy. Struktura musi się odtworzyć na obrazie, a nie spłaszczyć
+      do katalogu głównego - to był realny błąd, zgłoszony z Total Commandera. }
+    ForceDirectories(IncludeTrailingPathDelimiter(TempDir) + 'Moje Gry' +
+      PathDelim + 'Level 1');
+    ForceDirectories(IncludeTrailingPathDelimiter(TempDir) + 'Pusty Katalog');
+    with TFileStream.Create(IncludeTrailingPathDelimiter(TempDir) + 'Moje Gry' +
+      PathDelim + 'start.xex', fmCreate) do
+    try
+      WriteBuffer(Expected[0], 10);
+    finally
+      Free;
+    end;
+    with TFileStream.Create(IncludeTrailingPathDelimiter(TempDir) + 'Moje Gry' +
+      PathDelim + 'Level 1' + PathDelim + 'dane.dat', fmCreate) do
+    try
+      WriteBuffer(Expected[0], 20);
+    finally
+      Free;
+    end;
+
+    ListText := BuildList(['Moje Gry' + PathDelim,
+      'Moje Gry' + PathDelim + 'start.xex',
+      'Moje Gry' + PathDelim + 'Level 1' + PathDelim + 'dane.dat',
+      'Pusty Katalog' + PathDelim]);
+    Res := PackFilesW(PWideChar(ArcName), nil, PWideChar(SrcPath),
+      PWideChar(ListText), 0);
+    Check(Res = 0, Format('PackFilesW z drzewem katalogów zwróciło %d', [Res]));
+
+    ListArchive(Work, Entries);
+    Check(HasEntry(Entries, 'MOJEGRY', Size, Attr) and
+      ((Attr and FILE_ATTRIBUTE_DIRECTORY) <> 0),
+      'katalog z dysku odtworzony jako MOJEGRY');
+    Check(HasEntry(Entries, 'MOJEGRY\START.XEX', Size, Attr),
+      'plik trafił do odtworzonego katalogu, nie do korzenia');
+    Check(HasEntry(Entries, 'MOJEGRY\LEVEL1', Size, Attr),
+      'zagnieżdżony katalog odtworzony');
+    Check(HasEntry(Entries, 'MOJEGRY\LEVEL1\DANE.DAT', Size, Attr),
+      'plik w zagnieżdżonym katalogu');
+    Check(HasEntry(Entries, 'PUSTYKAT', Size, Attr) and
+      ((Attr and FILE_ATTRIBUTE_DIRECTORY) <> 0),
+      'pusty katalog też powstał');
+
     { Usuwanie (F8). }
     ListText := BuildList(['NEWFILE.DAT']);
     Res := DeleteFilesW(PWideChar(ArcName), PWideChar(ListText));

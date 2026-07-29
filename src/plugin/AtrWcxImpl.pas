@@ -637,17 +637,28 @@ end;
   Kolizja z plikiem już leżącym na obrazie to inna sprawa - tam nadpisanie
   jest zamierzone (F5 na istniejące archiwum). }
 function UniqueTargetName(AFs: TAtariFileSystem; AUsed: TStringList;
-  const AHostName: string): string;
+  const ADirectory, AHostName: string): string;
 var
   Base, Ext, Candidate, Suffix: string;
   DotPos, Counter: Integer;
+
+  { Kolizje liczymy w obrębie katalogu docelowego - dwa pliki o tej samej
+    nazwie w różnych katalogach to nie kolizja. }
+  function Taken(const AName: string): Boolean;
+  begin
+    Result := AUsed.IndexOf(CombineAtariPath(ADirectory, AName)) >= 0;
+  end;
+
+  function Claim(const AName: string): string;
+  begin
+    AUsed.Add(CombineAtariPath(ADirectory, AName));
+    Result := AName;
+  end;
+
 begin
   Candidate := AFs.MakeValidName(AHostName);
-  if AUsed.IndexOf(Candidate) < 0 then
-  begin
-    AUsed.Add(Candidate);
-    Exit(Candidate);
-  end;
+  if not Taken(Candidate) then
+    Exit(Claim(Candidate));
 
   DotPos := LastDelimiter('.', Candidate);
   if DotPos > 0 then
@@ -665,15 +676,34 @@ begin
   begin
     Suffix := IntToStr(Counter);
     Candidate := Copy(Base, 1, 8 - Length(Suffix)) + Suffix + Ext;
-    if AUsed.IndexOf(Candidate) < 0 then
-    begin
-      AUsed.Add(Candidate);
-      Exit(Candidate);
-    end;
+    if not Taken(Candidate) then
+      Exit(Claim(Candidate));
   end;
 
   { Sto kolizji na jedną nazwę - dalej nie próbujemy. }
   Result := '';
+end;
+
+{ Ścieżka względna z dysku hosta -> ścieżka na obrazie, z każdym członem
+  przepuszczonym przez reguły nazw docelowego systemu plików.
+  "Moje Gry\Level 1.dat" -> "MOJEGRY/LEVEL1.DAT" }
+function MapHostPath(AFs: TAtariFileSystem; const ARelativePath: string): string;
+var
+  Parts: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  Parts := TStringList.Create;
+  try
+    Parts.Delimiter := '/';
+    Parts.StrictDelimiter := True;
+    Parts.DelimitedText := ToAtariPath(ARelativePath);
+    for I := 0 to Parts.Count - 1 do
+      if Parts[I] <> '' then
+        Result := CombineAtariPath(Result, AFs.MakeValidName(Parts[I]));
+  finally
+    Parts.Free;
+  end;
 end;
 
 { Wspólna implementacja pakowania dla wersji ANSI i Unicode. }
@@ -683,6 +713,8 @@ var
   Fs: TAtariFileSystem;
   I: Integer;
   SourceName, TargetPath, TargetDir, TargetName: string;
+  RelPath, ParentPath, LeafName: string;
+  IsDirEntry: Boolean;
   Stream: TFileStream;
   Data: TBytes;
   Used: TStringList;
@@ -722,15 +754,42 @@ begin
       for I := 0 to AList.Count - 1 do
       begin
         SourceName := IncludeTrailingPathDelimiter(ASrcPath) + AList[I];
+
+        { Lista od menedżera plików zawiera ścieżki względne, a nie same nazwy -
+          kopiowanie katalogu z dysku daje wpisy "KATALOG\PLIK.EXT". Trzeba je
+          odtworzyć na obrazie, a nie spłaszczyć do katalogu głównego. Wpisy
+          katalogowe (z separatorem na końcu albo wskazujące na katalog na dysku)
+          tworzymy nawet puste. }
+        RelPath := MapHostPath(Fs, AList[I]);
+        if RelPath = '' then
+          Continue;
+
+        IsDirEntry := DirectoryExists(ExcludeTrailingPathDelimiter(SourceName));
+        if not IsDirEntry and (AList[I] <> '') then
+          IsDirEntry := (AList[I][Length(AList[I])] = '\') or
+            (AList[I][Length(AList[I])] = '/');
+
+        if IsDirEntry then
+        begin
+          EnsureDirectoryPath(Fs, CombineAtariPath(TargetDir, RelPath));
+          Continue;
+        end;
+
         if not FileExists(SourceName) then
           Continue;
 
-        { Nazwy z hosta prawie nigdy nie są nazwami 8.3 Atari - przerabia je
-          system plików, bo tylko on zna swoje reguły. }
-        TargetName := UniqueTargetName(Fs, Used, ExtractFileName(AList[I]));
+        { Katalog docelowy pliku - w razie potrzeby tworzony po drodze. }
+        if not SplitPathParent(RelPath, ParentPath, LeafName) then
+          Continue;
+        ParentPath := CombineAtariPath(TargetDir, ParentPath);
+        if ParentPath <> '' then
+          EnsureDirectoryPath(Fs, ParentPath);
+
+        TargetName := UniqueTargetName(Fs, Used, ParentPath,
+          ExtractFileName(AList[I]));
         if TargetName = '' then
           Exit(E_TOO_MANY_FILES);
-        TargetPath := CombineAtariPath(TargetDir, TargetName);
+        TargetPath := CombineAtariPath(ParentPath, TargetName);
 
         Stream := TFileStream.Create(SourceName, fmOpenRead or fmShareDenyWrite);
         try

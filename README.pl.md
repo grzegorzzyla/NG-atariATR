@@ -140,7 +140,12 @@ Weź `AtrWcx-X.Y.zip` ze strony [Releases](../../releases) (albo zbuduj sam — 
 [Budowanie](#budowanie)) i przeciągnij na okno Total Commandera: dołączony
 `pluginst.inf` sprawi, że TC sam zaproponuje instalację. Potem `Ctrl+PgDn` na
 pliku `.atr` wchodzi do obrazu, `F5`/`F6` kopiują pliki w obie strony,
-a `F8` usuwa.
+`F7` tworzy katalog, a `F8` usuwa.
+
+Skopiowanie całego katalogu do obrazu zachowuje jego strukturę: każdy człon
+ścieżki jest zamieniany na poprawną nazwę 8.3 docelowego systemu plików
+(`Moje Gry/Level 1/dane.dat` → `MOJEGRY/LEVEL1/DANE.DAT`), a brakujące katalogi
+powstają po drodze — także puste.
 
 Wtyczka pokazuje pełne drzewo podkatalogów obrazów MyDOS i SpartaDOS, wypakowuje
 i dodaje pliki (także do podkatalogów), usuwa je oraz rozpoznaje obrazy
