@@ -865,13 +865,50 @@ begin
   end;
 end;
 
+{ Usuwa katalog razem z zawartością. Menedżer plików zgłasza katalog do
+  usunięcia jako "KATALOG\*.*" i oczekuje, że wtyczka poradzi sobie z tym, co
+  jest w środku - RemoveDirectory samo w sobie wymaga pustego katalogu. }
+function DeleteTree(AFs: TAtariFileSystem; const APath: string;
+  const AArchiveName: string): Boolean;
+var
+  Entries: TAtariDirEntries;
+  I: Integer;
+  Child: string;
+begin
+  Result := True;
+  Entries := AFs.ListDirectory(APath);
+  for I := 0 to High(Entries) do
+  begin
+    Child := CombineAtariPath(APath, Entries[I].Name);
+    if Entries[I].IsDirectory then
+    begin
+      if not DeleteTree(AFs, Child, AArchiveName) then
+        Exit(False);
+    end
+    else
+    begin
+      { Plik zablokowany trzeba najpierw odblokować - użytkownik poprosił
+        o usunięcie katalogu, więc nie zostawiamy operacji w połowie. }
+      if afLocked in Entries[I].Attrs then
+      begin
+        LogLine(AArchiveName, 'DeleteFiles: odblokowanie ' + Child);
+        AFs.SetLocked(Child, False);
+      end;
+      AFs.DeleteFile(Child);
+    end;
+    if not ReportProgress(ToDisplayPath(Child), 0) then
+      Exit(False);
+  end;
+  AFs.RemoveDirectory(APath);
+end;
+
 function DoDeleteFiles(const APackedFile: string; AList: TStringList): Integer;
 var
   Fs: TAtariFileSystem;
   I: Integer;
   Name: string;
   Entry: TAtariDirEntry;
-  IsWildcardDir: Boolean;
+  StarPos: Integer;
 begin
   Result := 0;
   Fs := nil;
@@ -882,41 +919,61 @@ begin
     LogLine(APackedFile, 'DeleteFiles: odmowa - brak systemu plików w obrazie');
     Exit(E_NOT_SUPPORTED);
   end;
+
   try
     Fs := OpenFileSystemFromFile(APackedFile);
     Fs.Image.FileName := APackedFile;
 
-    { Katalogi Total Commander zgłasza jako "KATALOG\*.*". Kasujemy je na
-      końcu, bo najpierw muszą zniknąć pliki w środku. }
     for I := 0 to AList.Count - 1 do
     begin
-      Name := ToAtariPath(AList[I]);
-      IsWildcardDir := (Pos('*', Name) > 0) or (Pos('?', Name) > 0);
-      if IsWildcardDir then
+      Name := NormalizePath(ToAtariPath(AList[I]));
+      if Name = '' then
         Continue;
+
+      { Katalog do usunięcia przychodzi jako "KATALOG/*.*" - obcinamy maskę. }
+      StarPos := Pos('*', Name);
+      if StarPos = 0 then
+        StarPos := Pos('?', Name);
+      if StarPos > 0 then
+      begin
+        Name := NormalizePath(Copy(Name, 1, LastDelimiter('/', Name) - 1));
+        if Name = '' then
+          Continue;
+        if Fs.FindEntry(Name, Entry) and Entry.IsDirectory then
+        begin
+          LogLine(APackedFile, 'DeleteFiles: katalog z zawartością ' + Name);
+          if not DeleteTree(Fs, Name, APackedFile) then
+            Exit(E_EABORTED);
+        end;
+        Continue;
+      end;
+
+      { Pozycja bez maski: plik albo katalog wskazany wprost. Mogła już zniknąć
+        razem z katalogiem nadrzędnym - wtedy po prostu ją pomijamy. }
       if not Fs.FindEntry(Name, Entry) then
         Continue;
+
       if Entry.IsDirectory then
-        Continue;
-      Fs.DeleteFile(Name);
+      begin
+        if not DeleteTree(Fs, Name, APackedFile) then
+          Exit(E_EABORTED);
+      end
+      else
+      begin
+        if afLocked in Entry.Attrs then
+        begin
+          LogLine(APackedFile, 'DeleteFiles: odblokowanie ' + Name);
+          Fs.SetLocked(Name, False);
+        end;
+        Fs.DeleteFile(Name);
+      end;
+
       if not ReportProgress(AList[I], 0) then
         Exit(E_EABORTED);
     end;
 
-    for I := AList.Count - 1 downto 0 do
-    begin
-      Name := ToAtariPath(AList[I]);
-      if (Pos('*', Name) = 0) and (Pos('?', Name) = 0) then
-        Continue;
-      { Zostaje sama ścieżka katalogu. }
-      Name := NormalizePath(Copy(Name, 1, LastDelimiter('/', Name) - 1));
-      if Name = '' then
-        Continue;
-      if Fs.FindEntry(Name, Entry) and Entry.IsDirectory then
-        Fs.RemoveDirectory(Name);
-    end;
-
     Fs.Save;
+    LogLine(APackedFile, 'DeleteFiles: zapisano obraz');
   except
     on E: EAtariFsError do
       Result := E_BAD_DATA;

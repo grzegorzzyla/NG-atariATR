@@ -485,6 +485,22 @@ begin
       ((Attr and FILE_ATTRIBUTE_DIRECTORY) <> 0),
       'pusty katalog też powstał');
 
+    { Usuwanie katalogu z zawartością. Menedżer plików zgłasza to jako
+      "KATALOG\*.*" i oczekuje, że wtyczka poradzi sobie z tym, co w środku -
+      samo RemoveDirectory wymaga pustego katalogu, więc trzeba rekurencji.
+      Bez tego Total Commander pokazywał "CRC error". }
+    ListText := BuildList(['MOJEGRY\*.*']);
+    Res := DeleteFilesW(PWideChar(ArcName), PWideChar(ListText));
+    Check(Res = 0, Format('DeleteFilesW na katalogu z plikami zwróciło %d', [Res]));
+
+    ListArchive(Work, Entries);
+    Check(not HasEntry(Entries, 'MOJEGRY', Size, Attr),
+      'katalog zniknął razem z zawartością');
+    Check(not HasEntry(Entries, 'MOJEGRY\LEVEL1\DANE.DAT', Size, Attr),
+      'plik z zagnieżdżonego katalogu też zniknął');
+    Check(not HasEntry(Entries, 'MOJEGRY\LEVEL1', Size, Attr),
+      'zagnieżdżony katalog też zniknął');
+
     { Usuwanie (F8). }
     ListText := BuildList(['NEWFILE.DAT']);
     Res := DeleteFilesW(PWideChar(ArcName), PWideChar(ListText));

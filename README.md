@@ -136,7 +136,8 @@ Grab `AtrWcx-X.Y.zip` from the [Releases](../../releases) page (or build it
 yourself — see [Building](#building)) and drag it onto a Total Commander
 window: the bundled `pluginst.inf` makes TC offer to install it. Then
 `Ctrl+PgDn` on an `.atr` file enters the image, `F5`/`F6` copy files in and out,
-`F7` creates a directory and `F8` deletes.
+`F7` creates a directory and `F8` deletes — a directory is removed with
+everything inside it.
 
 Copying a whole directory into an image preserves its structure: every path
 component is converted to a valid 8.3 name for the target file system

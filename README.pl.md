@@ -140,7 +140,7 @@ Weź `AtrWcx-X.Y.zip` ze strony [Releases](../../releases) (albo zbuduj sam — 
 [Budowanie](#budowanie)) i przeciągnij na okno Total Commandera: dołączony
 `pluginst.inf` sprawi, że TC sam zaproponuje instalację. Potem `Ctrl+PgDn` na
 pliku `.atr` wchodzi do obrazu, `F5`/`F6` kopiują pliki w obie strony,
-`F7` tworzy katalog, a `F8` usuwa.
+`F7` tworzy katalog, a `F8` usuwa — katalog razem z całą zawartością.
 
 Skopiowanie całego katalogu do obrazu zachowuje jego strukturę: każdy człon
 ścieżki jest zamieniany na poprawną nazwę 8.3 docelowego systemu plików
