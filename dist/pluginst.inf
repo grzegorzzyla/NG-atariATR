@@ -1,0 +1,6 @@
+[plugininstall]
+description=Obrazy dyskietek Atari 8-bit (ATR/XFD): DOS 2.x, MyDOS, SpartaDOS
+type=wcx
+file=AtrWcx.wcx64
+defaultdir=plugin\wcx\atrwcx
+defaultextension=atr

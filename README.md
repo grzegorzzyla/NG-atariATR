@@ -1,0 +1,308 @@
+# atariATR
+
+Tools for Atari 8-bit disk images — including **16 MB images** (65535 × 256 B)
+in **MyDOS** and **SpartaDOS** format, with full subdirectory support.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Free Pascal](https://img.shields.io/badge/Free%20Pascal-3.2.2-orange.svg)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)
+
+*[Polish version / wersja polska](README.pl.md)*
+
+## Downloads
+
+Ready-made binaries are attached to every [release](../../releases):
+
+| File | What it is |
+|------|------------|
+| `atrtool-X.Y-windows-x64.exe` | command line tool, 64-bit Windows |
+| `atrtool-X.Y-macos-arm64` | command line tool, Apple Silicon |
+| `AtrWcx-X.Y.zip` | Total Commander plugin (64-bit) — drag onto TC to install |
+
+On an Intel Mac, on Linux, or for a 32-bit Total Commander, build from source —
+it is two commands, see [Building](#building).
+
+macOS refuses to run unsigned downloads; clear the quarantine flag once:
+
+```sh
+xattr -d com.apple.quarantine atrtool-*-macos-arm64
+chmod +x atrtool-*-macos-arm64
+```
+
+## What's inside
+
+Two things share one engine:
+
+- **`atrtool`** — a command line tool to create, inspect and modify ATR/XFD
+  images: format them, add and remove files, make subdirectories, and turn an
+  image into a bootable disk by transplanting a DOS from a template image.
+- **A packer plugin (WCX) for Total Commander** — open an `.atr` file like an
+  archive: browse the directory tree, copy files in and out, delete them.
+
+The engine is plain Object Pascal with no GUI dependencies, so the same code
+compiles under Free Pascal (macOS, Linux, Windows) and Delphi.
+
+## Why
+
+Large Atari disk images are where most tools stop. Existing ones read a MyDOS
+image but don't walk its subdirectories, or write only in the root directory of
+a SpartaDOS disk, or create images without being able to modify them afterwards.
+This project handles the full matrix: **read and write, subdirectories included,
+up to the 16 MB ceiling of the 8-bit world**, and it is checked against real
+disks rather than against its own assumptions — see
+[How it is verified](#how-it-is-verified).
+
+## Supported formats
+
+| Container | Notes |
+|-----------|-------|
+| ATR | 128, 256 and 512 byte sectors; up to 65535 sectors (~16 MB) |
+| XFD | headerless, geometry inferred from file size |
+
+| File system | Read | Write | Notes |
+|-------------|:----:|:-----:|-------|
+| Atari DOS 2.0S | yes | yes | 720 sectors, 10-bit sector links |
+| Atari DOS 2.5 | yes | yes | enhanced density, second VTOC at sector 1024 |
+| MyDOS | yes | yes | subdirectories, 16-bit links, multi-sector VTOC, up to 16 MB |
+| SpartaDOS / SDFS | yes | yes | sector maps, nested subdirectories, timestamps, up to 16 MB |
+| BW-DOS, SpartaDOS X, RealDOS | yes | yes | all use SDFS, so they are covered by the above |
+
+Above 1023 sectors only MyDOS and the SDFS family exist — Atari DOS 2.0S stops
+at 720 sectors and DOS 2.5 at 1040. That is a limit of the platform, not of
+these tools.
+
+Standard geometries: `sd` (90K), `ed` (130K), `dd` (180K), `qd` (360K),
+`512k`, `1m`, `2m`, `4m`, `8m`, `16m`, plus free-form sizes such as
+`65535x256`, `1040s` or `180K`.
+
+## atrtool
+
+```sh
+atrtool info image.atr                    # geometry, header, warnings
+atrtool list image.atr -r                 # contents, recursively
+
+atrtool create new.atr 16m                # empty 16 MB image
+atrtool format new.atr mydos              # mydos | dos2 | dos25
+atrtool format new.atr sparta MYDISK      # SpartaDOS with a volume name
+
+atrtool add image.atr game.xex GAME.XEX   # add a file (name is optional)
+atrtool extract image.atr GAME.XEX out.xex
+atrtool del image.atr GAME.XEX
+atrtool mkdir image.atr GAMES             # subdirectory (MyDOS / SpartaDOS)
+atrtool rmdir image.atr GAMES
+
+atrtool installdos new.atr template.atr   # make the image bootable
+atrtool dump image.atr 360                # hex dump of a sector
+atrtool roundtrip image.atr               # verify write fidelity
+```
+
+Making a bootable 16 MB MyDOS disk from scratch:
+
+```sh
+atrtool create hd.atr 16m
+atrtool format hd.atr mydos
+atrtool installdos hd.atr "Mydos 4.50.atr"    # copies boot code + DOS.SYS/DUP.SYS
+atrtool add hd.atr mygame.xex
+```
+
+No DOS binaries are shipped with this project. `installdos` takes the boot
+sectors and system files from an image you already have, and patches the fields
+that depend on the target disk: the `DOS.SYS` start sector, the density flag,
+the link field offset, and — crucially for large disks — the **sector link mask**,
+which MyDOS switches from `AND #$03` to `AND #$FF` when a disk uses 16-bit links.
+Without that patch a boot loader copied from a floppy stops at the first sector
+above 1023.
+
+Host file names are converted to 8.3 using the rules of the **target** file
+system, with Polish letters transliterated:
+
+| On disk | MyDOS | SpartaDOS |
+|---|---|---|
+| `my-file v2.txt` | `MYFILEV2.TXT` | `MYFILEV2.TXT` |
+| `2ndfile.dat` | `X2NDFILE.DAT` | `2NDFILE.DAT` |
+| `moj_plik-2.dat` | `MOJPLIK2.DAT` | `MOJ_PLIK.DAT` |
+| `ŻÓŁW.TXT` | `ZOLW.TXT` | `ZOLW.TXT` |
+
+DOS 2 requires a letter in the first position and allows no underscore, which is
+why the MyDOS column differs.
+
+## Total Commander plugin
+
+Grab `AtrWcx-X.Y.zip` from the [Releases](../../releases) page (or build it
+yourself — see [Building](#building)) and drag it onto a Total Commander
+window: the bundled `pluginst.inf` makes TC offer to install it. Then
+`Ctrl+PgDn` on an `.atr` file enters the image, `F5`/`F6` copy files in and out,
+and `F8` deletes them.
+
+The plugin browses the full subdirectory tree of MyDOS and SpartaDOS images,
+extracts and adds files (including into subdirectories), deletes them, and
+recognises images **by content**, not by extension — so an `.atr` file that is
+really a raw-sector disk is not shown as an empty archive.
+
+It deliberately **does not create images**, and does not register for `Alt+F5`:
+a new image needs decisions about geometry, file system and DOS that belong in
+`atrtool`, not in a packer dialog.
+
+> **Requires 64-bit Total Commander.** The 32-bit version does not load
+> `.wcx64` files at all, so the package is not recognised as a plugin — TC just
+> opens the ZIP. Build `AtrWcx.wcx` on Windows (see below), add it to the same
+> package and point `file=` at it; a 64-bit TC then picks the `.wcx64` from the
+> same archive by itself.
+
+## Building
+
+### Engine and `atrtool` (macOS, Linux, Windows)
+
+```sh
+brew install fpc          # or your distribution's fpc package
+./build/build.sh          # -> bin/atrtool
+```
+
+### The plugin
+
+On Windows, Free Pascal or Lazarus is enough:
+
+```sh
+build/build-wcx.sh win64      # or win32
+```
+
+On macOS or Linux you need an FPC cross-compiler for Windows. Build it once:
+
+```sh
+curl -LO https://sourceforge.net/projects/freepascal/files/Source/3.2.2/fpc-3.2.2.source.tar.gz/download
+tar xzf fpc-3.2.2.source.tar.gz && cd fpc-3.2.2
+SDK=$(xcrun --show-sdk-path)          # macOS only
+make -j8 crossall CPU_TARGET=x86_64 OS_TARGET=win64 \
+     OPT="-XR$SDK -Fl$SDK/usr/lib" CROSSOPT="-O2"
+make crossinstall CPU_TARGET=x86_64 OS_TARGET=win64 INSTALL_PREFIX=~/fpc-cross
+
+FPC_CROSS_ROOT=~/fpc-cross build/build-wcx.sh win64
+```
+
+The `-XR`/`-Fl` flags are required on macOS because `make` invokes the compiler
+with `-n`, which skips `fpc.cfg` and with it the SDK paths.
+
+A 32-bit `.wcx` **cannot be cross-compiled on an ARM Mac**: FPC refuses to target
+i386 from a host without an 80-bit extended floating point type. Build it on
+Windows or on an x86 machine.
+
+### Tests
+
+```sh
+tools/fetch-dos-images.sh     # reference DOS images from AtariWiki (once)
+tests/make-boot-images.sh     # bootable images for emulator testing
+tests/run-tests.sh [image-dir]
+```
+
+`run-tests.sh` scans a directory of real `.atr` files (`~/Downloads` by default)
+and reports round-trip fidelity, then exercises both file systems and the plugin.
+
+Whether an Atari actually boots from a generated image is the one thing no test
+can answer — [`docs/EMULATOR-TESTING.md`](docs/EMULATOR-TESTING.md) lists what to
+check in an emulator and how to tell the failure modes apart.
+
+`make-boot-images.sh` needs a MyDOS image with `DOS.SYS` on it as a template for
+the MyDOS set; AtariWiki publishes MyDOS sources but no ready boot disk, so point
+it at your own: `MYDOS_TEMPLATE=/path/to/mydos.atr tests/make-boot-images.sh`.
+Without it only the SpartaDOS set is generated.
+
+## How it is verified
+
+Correctness here is not self-reported: every claim below is produced by
+`tests/run-tests.sh` or by an independent implementation.
+
+- **Round-trip on 1705 real images**: 1689 are written back byte-for-byte
+  identically. 14 have headers inconsistent with their file size (reported as
+  such — we pad to the full geometry, which repairs the header), 2 are corrupt
+  or not ATR files at all.
+- **Reading the same corpus**: 943 images are read as file systems, with their
+  complete subdirectory trees and no exceptions. The other 760 have no file
+  system at all — see [non-filesystem images](#non-filesystem-images).
+- **Cross-validation both ways**: a 16 MB image created and filled by this code
+  is read, listed and byte-exactly extracted by
+  [atrfs](https://github.com/peterkaczorowski/atrfs) (Python) and by `lsatr`
+  from [mkatr](https://github.com/dmsc/mkatr) (C). In the other direction we
+  read images written by real MyDOS and real SpartaDOS, subdirectories included.
+- **Writing into a real SpartaDOS X 4.48 image**: after adding a 300 KB file and
+  a subdirectory, exactly 5 bytes of the boot sectors changed — the free sector
+  count, the allocation hint and the sequence number. The boot code is untouched,
+  so the disk still boots, and both independent readers accept the result.
+- **Agreement with original documentation**: MyDOS formatting parameters match
+  `TECH.DOC` from the MyDOS 4.51 sources, down to details like 708 free sectors
+  on an empty single density disk — MyDOS includes sector 720 in its file
+  system, plain DOS 2 leaves 707.
+- **A 16-bit-link image actually boots**: an 8 MB MyDOS image created by this
+  code (17 VTOC sectors, patched link mask) boots on real MyDOS in an emulator,
+  with its subdirectory visible in the DOS menu.
+- **The plugin is tested without Windows**: `tests/wcx-harness` calls the plugin
+  functions in exactly the order Total Commander uses — open, iterate headers,
+  `PK_EXTRACT`, `PackFilesW`, `DeleteFilesW` — on MyDOS and SpartaDOS 16 MB
+  images. 38 checks, all passing.
+- **File system writes** are checked on SD, DD, 8 MB and 16 MB geometries in
+  both file systems: extracted data is byte-identical, and the free sector count
+  returns exactly to its post-format value after everything is deleted. For SDFS
+  this also covers files spanning 10 chained sector maps, directories growing
+  across sector boundaries, and reuse of deleted directory entries.
+
+## Non-filesystem images
+
+Roughly 45% of the test corpus (760 of 1705 images) contains **no file system**:
+the boot sectors hold a custom loader that reads data straight off sectors.
+This is normal for demos, games and cartridge-oriented images, and such images
+cannot be browsed as files by any tool.
+
+The engine reports this as a distinct condition (`EAtariFsNoFileSystem`) rather
+than as a read error, so the plugin and any future GUI can say what is actually
+going on.
+
+## Project layout
+
+```
+src/core/                 engine — plain Pascal, no GUI dependencies
+  Atari.Atr.pas             ATR/XFD container, sector access
+  Atari.Geometry.pas        standard geometries, size parsing
+  Atari.FileSystem.pas      file system interface, 8.3 names, ATASCII, paths
+  Atari.Fs.Dos2.pas         Atari DOS 2.0S / 2.5 / MyDOS
+  Atari.Fs.Sparta.pas       SpartaDOS / SDFS
+  Atari.Fs.Detect.pas       file system detection, boot sector disambiguation
+  Atari.DosInstall.pas      transplanting a DOS from a template image
+src/cli/atrtool.dpr       command line tool
+src/plugin/               Total Commander WCX plugin
+docs/FORMATS.md           format notes gathered from specs and measurements (Polish)
+build/                    build scripts, including make-release.sh
+tests/                    test suite and the WCX harness
+tools/fetch-dos-images.sh downloads reference DOS images from AtariWiki
+```
+
+[`docs/FORMATS.md`](docs/FORMATS.md) is worth a look if you work with these
+formats yourself: it documents the ATR boot-sector ambiguity with measurements
+from a 1705-image corpus, the MyDOS VTOC layout and link rules, the DOS 2 boot
+record fields, and the SDFS structures — with the reasoning behind each.
+
+## Current limitations
+
+- SDFS writing supports 128 and 256 byte sectors; 512 byte sectors (which would
+  allow 32 MB images under SpartaDOS X) are read but not written, because the
+  meaning of one superblock field for that case is undocumented and could not be
+  verified here.
+- The 32-bit `.wcx` has to be built on Windows or x86 (see above).
+- No GUI yet — a Lazarus front end is the next step.
+
+## Credits and references
+
+Specifications used, with the implementations consulted, are listed in
+[`docs/FORMATS.md`](docs/FORMATS.md). The main ones:
+
+- [ATR format specification](https://www.atarimax.com/jindroush.atari.org/afmtatr.html) (Jindroush)
+- [SpartaDOS disk format](https://www.atariarchives.org/cfn/05/07/0067.php)
+- MyDOS 4.51 sources with the original `TECH.DOC` ([AtariWiki](https://atariwiki.org/wiki/Wiki.jsp?page=MyDOS))
+- [atarisio / dir2atr](https://github.com/HiassofT/AtariSIO) by Matthias Reichl — MyDOS creation reference
+- [mkatr](https://github.com/dmsc/mkatr) by Daniel Serpell — SDFS creation reference
+- [atrfs](https://github.com/peterkaczorowski/atrfs) by Piotr Kaczorowski — used for cross-validation
+
+The reference tools are GPL-2 licensed. This implementation was written from the
+specifications and from observations of real disk images; no code was copied.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,39 @@
+# Wyniki budowania
+bin/
+units/
+*.o
+*.ppu
+*.a
+*.compiled
+*.dylib
+*.so
+*.dll
+*.exe
+
+# Zbudowana wtyczka i pakiety wydania - do wydań na GitHubie, nie do repozytorium
+dist/*.wcx
+dist/*.wcx64
+dist/*.zip
+release/
+
+# Obrazy DOS-ów osób trzecich: pobierane przez tools/fetch-dos-images.sh.
+# Nie trzymamy ich w repozytorium - SpartaDOS X jest do dziś sprzedawany
+# komercyjnie, a i przy pozostałych nie mamy prawa dystrybucji.
+Library/
+
+# Obrazy generowane na potrzeby testów w emulatorze
+test-images/
+
+# Lazarus / Delphi
+*.lps
+*.dsk
+*.identcache
+*.local
+*.dcu
+*.~*
+backup/
+lib/
+
+# System
+.DS_Store
+Thumbs.db

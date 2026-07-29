@@ -1,0 +1,408 @@
+{
+  wcx-harness - "udawany Total Commander" do testowania wtyczki WCX.
+
+  Ładuje wtyczkę zbudowaną natywnie (bin/AtrWcx.dylib / .so) i wywołuje jej
+  funkcje w tej samej kolejności, w jakiej robi to Total Commander: otwarcie
+  archiwum, przejście po nagłówkach, rozpakowanie, spakowanie, usunięcie.
+
+  Dzięki temu logika wtyczki jest sprawdzona na tej samej maszynie co rdzeń,
+  mimo że sama wtyczka docelowo działa jako DLL na Windows. Testuje ABI wtyczki
+  (kolejność wywołań, przekazywanie ścieżek, kody błędów), a nie sam format ATR
+  - od tego są testy w run-tests.sh.
+}
+program wcxharness;
+
+{$IFDEF FPC}
+  {$MODE DELPHI}
+  {$H+}
+{$ENDIF}
+{$APPTYPE CONSOLE}
+
+uses
+  SysUtils, Classes, WcxHead, AtrWcxImpl;
+
+const
+  { Nazwy, jakie realnie przychodzą z dysku hosta i nie są nazwami 8.3. }
+  TrickyNames: array [0 .. 4] of string = (
+    'my-file v2.txt',
+    '2ndfile.dat',
+    'bardzo dluga nazwa pliku.dokument',
+    'plik.z.wieloma.kropkami.bin',
+    'ŻÓŁW.TXT'
+  );
+
+var
+  Failures: Integer = 0;
+  Checks: Integer = 0;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  Inc(Checks);
+  if ACondition then
+    WriteLn('  OK   ', AMessage)
+  else
+  begin
+    WriteLn('  BŁĄD ', AMessage);
+    Inc(Failures);
+  end;
+end;
+
+{ Lista nazw w formacie Total Commandera: napisy rozdzielone #0, na końcu
+  dodatkowe #0. }
+function BuildList(const ANames: array of string): WideString;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(ANames) do
+    Result := Result + WideString(ANames[I]) + #0;
+  Result := Result + #0;
+end;
+
+{ Wypisuje zawartość archiwum tak, jak zrobiłby to panel Total Commandera. }
+function ListArchive(const AFileName: string; AEntries: TStrings): Boolean;
+var
+  OpenData: tOpenArchiveDataW;
+  Header: tHeaderDataExW;
+  Handle: TArcHandle;
+  ArcName: WideString;
+  Res: Integer;
+begin
+  Result := False;
+  AEntries.Clear;
+  ArcName := WideString(AFileName);
+
+  FillChar(OpenData, SizeOf(OpenData), 0);
+  OpenData.ArcName := PWideChar(ArcName);
+  OpenData.OpenMode := PK_OM_LIST;
+
+  Handle := OpenArchiveW(OpenData);
+  if Handle = 0 then
+  begin
+    WriteLn('  (OpenArchiveW nie powiodło się, kod ', OpenData.OpenResult, ')');
+    Exit;
+  end;
+
+  try
+    repeat
+      Res := ReadHeaderExW(Handle, Header);
+      if Res = E_END_ARCHIVE then
+        Break;
+      if Res <> 0 then
+      begin
+        WriteLn('  (ReadHeaderExW zwróciło ', Res, ')');
+        Exit;
+      end;
+      AEntries.Add(Format('%s|%d|%d', [string(WideString(Header.FileName)),
+        Header.UnpSize, Header.FileAttr]));
+      { Total Commander po każdym nagłówku musi wywołać ProcessFile. }
+      ProcessFileW(Handle, PK_SKIP, nil, nil);
+    until False;
+    Result := True;
+  finally
+    CloseArchive(Handle);
+  end;
+end;
+
+function HasEntry(AEntries: TStrings; const AName: string;
+  out ASize: Int64; out AAttr: Integer): Boolean;
+var
+  I: Integer;
+  Parts: TStringList;
+begin
+  Result := False;
+  ASize := 0;
+  AAttr := 0;
+  Parts := TStringList.Create;
+  try
+    for I := 0 to AEntries.Count - 1 do
+    begin
+      Parts.Delimiter := '|';
+      Parts.StrictDelimiter := True;
+      Parts.DelimitedText := AEntries[I];
+      if (Parts.Count = 3) and SameText(Parts[0], AName) then
+      begin
+        ASize := StrToInt64Def(Parts[1], 0);
+        AAttr := StrToIntDef(Parts[2], 0);
+        Exit(True);
+      end;
+    end;
+  finally
+    Parts.Free;
+  end;
+end;
+
+{ Rozpakowanie jednego pliku - dokładnie jak TC: iterujemy nagłówki i dla
+  szukanego wywołujemy PK_EXTRACT, dla pozostałych PK_SKIP. }
+function ExtractOne(const AArchive, AEntryName, ADestFile: string): Integer;
+var
+  OpenData: tOpenArchiveDataW;
+  Header: tHeaderDataExW;
+  Handle: TArcHandle;
+  ArcName, DestName: WideString;
+  Res: Integer;
+begin
+  Result := -1;
+  ArcName := WideString(AArchive);
+  FillChar(OpenData, SizeOf(OpenData), 0);
+  OpenData.ArcName := PWideChar(ArcName);
+  OpenData.OpenMode := PK_OM_EXTRACT;
+
+  Handle := OpenArchiveW(OpenData);
+  if Handle = 0 then
+    Exit(OpenData.OpenResult);
+
+  try
+    repeat
+      Res := ReadHeaderExW(Handle, Header);
+      if Res = E_END_ARCHIVE then
+        Break;
+      if Res <> 0 then
+        Exit(Res);
+
+      if SameText(string(WideString(Header.FileName)), AEntryName) then
+      begin
+        DestName := WideString(ADestFile);
+        Result := ProcessFileW(Handle, PK_EXTRACT, nil, PWideChar(DestName));
+        Exit;
+      end;
+      ProcessFileW(Handle, PK_SKIP, nil, nil);
+    until False;
+  finally
+    CloseArchive(Handle);
+  end;
+end;
+
+{ Ile wpisów doszło poza tymi, które są na obrazie testowym od początku oraz
+  poza plikiem NEWFILE.DAT z poprzedniego kroku. Nazwy po konwersji na 8.3 nie
+  są z góry znane, więc liczymy różnicę względem znanego zestawu. }
+function CountAddedEntries(AEntries: TStrings): Integer;
+const
+  Baseline: array [0 .. 7] of string = ('DOS.SYS', 'DUP.SYS', 'X32G.DOS',
+    'README.TXT', 'TESTDIR', 'TESTDIR\INSIDE.TXT', 'NEWFILE.DAT',
+    'TESTDIR\NEWFILE.DAT');
+var
+  I, J: Integer;
+  Name: string;
+  Known: Boolean;
+  Parts: TStringList;
+begin
+  Result := 0;
+  Parts := TStringList.Create;
+  try
+    Parts.Delimiter := '|';
+    Parts.StrictDelimiter := True;
+    for I := 0 to AEntries.Count - 1 do
+    begin
+      Parts.DelimitedText := AEntries[I];
+      if Parts.Count <> 3 then
+        Continue;
+      Name := Parts[0];
+      Known := False;
+      for J := Low(Baseline) to High(Baseline) do
+        if SameText(Name, Baseline[J]) then
+        begin
+          Known := True;
+          Break;
+        end;
+      if not Known then
+        Inc(Result);
+    end;
+  finally
+    Parts.Free;
+  end;
+end;
+
+function ReadWholeFile(const AFileName: string): TBytes;
+var
+  Stream: TFileStream;
+begin
+  Result := nil;
+  Stream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
+  try
+    SetLength(Result, Stream.Size);
+    if Stream.Size > 0 then
+      Stream.ReadBuffer(Result[0], Stream.Size);
+  finally
+    Stream.Free;
+  end;
+end;
+
+function SameBytes(const A, B: TBytes): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  if not Result then
+    Exit;
+  for I := 0 to High(A) do
+    if A[I] <> B[I] then
+      Exit(False);
+end;
+
+procedure RunScenario(const ATemplate, ALabel: string);
+var
+  Work, TempDir, Extracted, SourceFile: string;
+  Entries: TStringList;
+  Size: Int64;
+  Attr, Res: Integer;
+  Data, Expected: TBytes;
+  ArcName, SubPath, SrcPath, ListText: WideString;
+begin
+  WriteLn;
+  WriteLn('== ', ALabel, ' (', ExtractFileName(ATemplate), ')');
+
+  TempDir := IncludeTrailingPathDelimiter(GetTempDir) + 'wcxtest';
+  ForceDirectories(TempDir);
+  Work := IncludeTrailingPathDelimiter(TempDir) + 'work.atr';
+  if FileExists(Work) then
+    SysUtils.DeleteFile(Work);
+
+  { Kopia robocza - testy modyfikują obraz. }
+  with TFileStream.Create(Work, fmCreate) do
+  try
+    CopyFrom(TFileStream.Create(ATemplate, fmOpenRead or fmShareDenyWrite), 0);
+  finally
+    Free;
+  end;
+
+  Entries := TStringList.Create;
+  try
+    Check(CanYouHandleThisFileW(PWideChar(WideString(Work))),
+      'CanYouHandleThisFileW rozpoznaje obraz');
+
+    Check(ListArchive(Work, Entries), 'przejście po nagłówkach archiwum');
+    Check(Entries.Count > 0, Format('wpisów w archiwum: %d', [Entries.Count]));
+
+    Check(HasEntry(Entries, 'README.TXT', Size, Attr),
+      'panel widzi README.TXT');
+    Check(HasEntry(Entries, 'TESTDIR', Size, Attr) and
+      ((Attr and FILE_ATTRIBUTE_DIRECTORY) <> 0),
+      'TESTDIR ma atrybut katalogu');
+    Check(HasEntry(Entries, 'TESTDIR\INSIDE.TXT', Size, Attr),
+      'plik w podkatalogu widoczny jako TESTDIR\INSIDE.TXT');
+
+    { Rozpakowanie pliku z podkatalogu. }
+    Extracted := IncludeTrailingPathDelimiter(TempDir) + 'inside.out';
+    if FileExists(Extracted) then
+      SysUtils.DeleteFile(Extracted);
+    Res := ExtractOne(Work, 'TESTDIR\INSIDE.TXT', Extracted);
+    Check(Res = 0, Format('ProcessFileW(PK_EXTRACT) zwróciło %d', [Res]));
+    Check(FileExists(Extracted), 'plik wypakowany na dysk');
+    if FileExists(Extracted) then
+    begin
+      Data := ReadWholeFile(Extracted);
+      Check(Length(Data) > 0, Format('rozmiar wypakowanego pliku: %d B',
+        [Length(Data)]));
+    end;
+
+    { Spakowanie nowego pliku do archiwum (F5 w Total Commanderze). }
+    SourceFile := IncludeTrailingPathDelimiter(TempDir) + 'NEWFILE.DAT';
+    Expected := nil;
+    SetLength(Expected, 5000);
+    for Res := 0 to High(Expected) do
+      Expected[Res] := Byte(Res and $FF);
+    with TFileStream.Create(SourceFile, fmCreate) do
+    try
+      WriteBuffer(Expected[0], Length(Expected));
+    finally
+      Free;
+    end;
+
+    ArcName := WideString(Work);
+    SubPath := '';
+    SrcPath := WideString(IncludeTrailingPathDelimiter(TempDir));
+    ListText := BuildList(['NEWFILE.DAT']);
+    Res := PackFilesW(PWideChar(ArcName), PWideChar(SubPath),
+      PWideChar(SrcPath), PWideChar(ListText), 0);
+    Check(Res = 0, Format('PackFilesW zwróciło %d', [Res]));
+
+    ListArchive(Work, Entries);
+    Check(HasEntry(Entries, 'NEWFILE.DAT', Size, Attr) and (Size = 5000),
+      'dodany plik widoczny z poprawnym rozmiarem');
+
+    Extracted := IncludeTrailingPathDelimiter(TempDir) + 'newfile.out';
+    if FileExists(Extracted) then
+      SysUtils.DeleteFile(Extracted);
+    Res := ExtractOne(Work, 'NEWFILE.DAT', Extracted);
+    Check((Res = 0) and FileExists(Extracted) and
+      SameBytes(ReadWholeFile(Extracted), Expected),
+      'dodany plik wraca bajtowo identyczny');
+
+    { Pakowanie do podkatalogu. }
+    SubPath := 'TESTDIR';
+    ListText := BuildList(['NEWFILE.DAT']);
+    Res := PackFilesW(PWideChar(ArcName), PWideChar(SubPath),
+      PWideChar(SrcPath), PWideChar(ListText), 0);
+    Check(Res = 0, Format('PackFilesW do podkatalogu zwróciło %d', [Res]));
+    ListArchive(Work, Entries);
+    Check(HasEntry(Entries, 'TESTDIR\NEWFILE.DAT', Size, Attr),
+      'plik trafił do TESTDIR');
+
+    { Nazwy "hostowe": z myślnikiem, spacją, cyfrą na początku, wielokropkiem
+      i za długie. Total Commander podaje je tak, jak leżą na dysku - wtyczka
+      musi je sama przerobić na 8.3, a nie odbijać błędem. }
+    SubPath := '';
+    for Res := 0 to High(TrickyNames) do
+    begin
+      SourceFile := IncludeTrailingPathDelimiter(TempDir) + TrickyNames[Res];
+      with TFileStream.Create(SourceFile, fmCreate) do
+      try
+        WriteBuffer(Expected[0], 100);
+      finally
+        Free;
+      end;
+    end;
+    ListText := BuildList(TrickyNames);
+    Res := PackFilesW(PWideChar(ArcName), PWideChar(SubPath),
+      PWideChar(SrcPath), PWideChar(ListText), 0);
+    Check(Res = 0, Format('PackFilesW z trudnymi nazwami zwróciło %d', [Res]));
+
+    ListArchive(Work, Entries);
+    Res := CountAddedEntries(Entries);
+    Check(Res >= Length(TrickyNames),
+      Format('wszystkie trudne nazwy trafiły na obraz (%d z %d)',
+      [Res, Length(TrickyNames)]));
+
+    { Usuwanie (F8). }
+    ListText := BuildList(['NEWFILE.DAT']);
+    Res := DeleteFilesW(PWideChar(ArcName), PWideChar(ListText));
+    Check(Res = 0, Format('DeleteFilesW zwróciło %d', [Res]));
+    ListArchive(Work, Entries);
+    Check(not HasEntry(Entries, 'NEWFILE.DAT', Size, Attr),
+      'usunięty plik zniknął z listy');
+    Check(HasEntry(Entries, 'TESTDIR\NEWFILE.DAT', Size, Attr),
+      'plik o tej samej nazwie w podkatalogu został nietknięty');
+  finally
+    Entries.Free;
+  end;
+end;
+
+var
+  I: Integer;
+  Images: array of string;
+
+begin
+  WriteLn('GetPackerCaps = ', GetPackerCaps);
+
+  SetLength(Images, 0);
+  for I := 1 to ParamCount do
+  begin
+    SetLength(Images, Length(Images) + 1);
+    Images[High(Images)] := ParamStr(I);
+  end;
+
+  if Length(Images) = 0 then
+  begin
+    WriteLn('Użycie: wcx-harness <obraz.atr> [...]');
+    Halt(2);
+  end;
+
+  for I := 0 to High(Images) do
+    RunScenario(Images[I], 'Scenariusz Total Commandera');
+
+  WriteLn;
+  WriteLn(Format('Sprawdzeń: %d, niepowodzeń: %d', [Checks, Failures]));
+  if Failures > 0 then
+    Halt(1);
+end.
