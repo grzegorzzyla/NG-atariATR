@@ -9,6 +9,12 @@
   mimo że sama wtyczka docelowo działa jako DLL na Windows. Testuje ABI wtyczki
   (kolejność wywołań, przekazywanie ścieżek, kody błędów), a nie sam format ATR
   - od tego są testy w run-tests.sh.
+
+  Czego ten harness NIE sprawdza: flag zwracanych przez GetPackerCaps. Woła
+  funkcje wtyczki wprost, więc nie zauważy, że menedżer plików w ogóle by ich
+  nie zawołał. Tak przeszła regresja z wersji 1.1, w której brak PK_CAPS_NEW
+  odebrał wtyczce możliwość dodawania plików - wyszło to dopiero w prawdziwym
+  Total Commanderze.
 }
 program wcxharness;
 
