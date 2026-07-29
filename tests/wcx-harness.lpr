@@ -240,6 +240,78 @@ begin
       Exit(False);
 end;
 
+{ Obrazy bez systemu plików wtyczka też otwiera, ale pokazuje w nich jeden
+  wirtualny plik z opisem. Rozpoznajemy taki przypadek po nazwie wpisu. }
+function IsRawImage(AEntries: TStrings): Boolean;
+var
+  Size: Int64;
+  Attr: Integer;
+begin
+  Result := (AEntries.Count = 1) and HasEntry(AEntries, 'INFO-DYSK.TXT', Size, Attr);
+end;
+
+procedure RunRawScenario(const AImage: string);
+var
+  Entries: TStringList;
+  TempDir, Extracted: string;
+  Size: Int64;
+  Attr, Res: Integer;
+  Found: Boolean;
+  Text: string;
+  ArcName, SrcPath, ListText: WideString;
+begin
+  WriteLn;
+  WriteLn('== Obraz bez systemu plików (', ExtractFileName(AImage), ')');
+
+  TempDir := IncludeTrailingPathDelimiter(GetTempDir) + 'wcxraw';
+  ForceDirectories(TempDir);
+
+  Entries := TStringList.Create;
+  try
+    Check(CanYouHandleThisFileW(PWideChar(WideString(AImage))),
+      'CanYouHandleThisFileW przyjmuje obraz nieplikowy');
+    Check(ListArchive(AImage, Entries), 'archiwum daje się otworzyć');
+
+    { HasEntry musi się wykonać przed zbudowaniem komunikatu - kolejność
+      wyliczania argumentów nie jest w Pascalu określona, więc Format czytałby
+      Size jeszcze niezainicjowane. }
+    Found := HasEntry(Entries, 'INFO-DYSK.TXT', Size, Attr);
+    Check(Found and (Size > 0),
+      Format('widoczny wirtualny plik z opisem (%d B)', [Size]));
+    Check(Found and ((Attr and FILE_ATTRIBUTE_READONLY) <> 0),
+      'wirtualny plik jest tylko do odczytu');
+
+    Extracted := IncludeTrailingPathDelimiter(TempDir) + 'info.txt';
+    if FileExists(Extracted) then
+      SysUtils.DeleteFile(Extracted);
+    Res := ExtractOne(AImage, 'INFO-DYSK.TXT', Extracted);
+    Check((Res = 0) and FileExists(Extracted), 'opis daje się wypakować');
+    if FileExists(Extracted) then
+    begin
+      Text := StringOf(ReadWholeFile(Extracted));
+      Check(Pos('OBRAZ BEZ SYSTEMU PLIKÓW', Text) > 0,
+        'opis zawiera wyjaśnienie, dlaczego nie ma listy plików');
+      Check(Pos('PARAMETRY DYSKU', Text) > 0, 'opis zawiera parametry dysku');
+    end;
+
+    { Zapis na takim obrazie musi być odmówiony - nie ma katalogu ani mapy
+      wolnych sektorów, więc każdy zapis nadpisałby dane loadera. }
+    ArcName := WideString(AImage);
+    SrcPath := WideString(IncludeTrailingPathDelimiter(TempDir));
+    ListText := BuildList(['info.txt']);
+    Res := PackFilesW(PWideChar(ArcName), nil, PWideChar(SrcPath),
+      PWideChar(ListText), 0);
+    Check(Res = E_NOT_SUPPORTED,
+      Format('dodawanie plików odmówione (kod %d)', [Res]));
+
+    ListText := BuildList(['INFO-DYSK.TXT']);
+    Res := DeleteFilesW(PWideChar(ArcName), PWideChar(ListText));
+    Check(Res = E_NOT_SUPPORTED, Format('usuwanie odmówione (kod %d)', [Res]));
+  finally
+    Entries.Free;
+  end;
+end;
+
 procedure RunScenario(const ATemplate, ALabel: string);
 var
   Work, TempDir, Extracted, SourceFile: string;
@@ -381,6 +453,7 @@ end;
 var
   I: Integer;
   Images: array of string;
+  Probe: TStringList;
 
 begin
   WriteLn('GetPackerCaps = ', GetPackerCaps);
@@ -399,7 +472,18 @@ begin
   end;
 
   for I := 0 to High(Images) do
-    RunScenario(Images[I], 'Scenariusz Total Commandera');
+  begin
+    Probe := TStringList.Create;
+    try
+      ListArchive(Images[I], Probe);
+      if IsRawImage(Probe) then
+        RunRawScenario(Images[I])
+      else
+        RunScenario(Images[I], 'Scenariusz Total Commandera');
+    finally
+      Probe.Free;
+    end;
+  end;
 
   WriteLn;
   WriteLn(Format('Sprawdzeń: %d, niepowodzeń: %d', [Checks, Failures]));

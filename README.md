@@ -282,8 +282,17 @@ This is normal for demos, games and cartridge-oriented images, and such images
 cannot be browsed as files by any tool.
 
 The engine reports this as a distinct condition (`EAtariFsNoFileSystem`) rather
-than as a read error, so the plugin and any future GUI can say what is actually
-going on.
+than as a read error, and both front ends make use of that instead of turning the
+user away:
+
+- `atrtool list` prints what is known about the image — geometry, whether the
+  header agrees with the file size, and a decoded Atari boot record (how many
+  sectors the loader reads, its load and init addresses).
+- the plugin **opens the image anyway** and shows a single read-only virtual file,
+  `INFO-DYSK.TXT`, containing that same description. So entering such an `.atr`
+  in Total Commander or Double Commander explains what the image is instead of
+  failing. Writing to these images is refused — there is no directory and no free
+  sector map, so any write would overwrite the loader.
 
 ## Project layout
 
@@ -295,6 +304,7 @@ src/core/                 engine — plain Pascal, no GUI dependencies
   Atari.Fs.Dos2.pas         Atari DOS 2.0S / 2.5 / MyDOS
   Atari.Fs.Sparta.pas       SpartaDOS / SDFS
   Atari.Fs.Detect.pas       file system detection, boot sector disambiguation
+  Atari.RawInfo.pas         description of images that have no file system
   Atari.DosInstall.pas      transplanting a DOS from a template image
 src/cli/atrtool.dpr       command line tool
 src/plugin/               Total Commander WCX plugin

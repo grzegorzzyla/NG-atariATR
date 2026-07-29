@@ -24,10 +24,11 @@ uses
   Atari.Fs.Dos2,
   Atari.Fs.Sparta,
   Atari.Fs.Detect,
+  Atari.RawInfo,
   Atari.DosInstall;
 
 const
-  ToolVersion = '1.1';
+  ToolVersion = '1.2';
 
 var
   ExitStatus: Integer = 0;
@@ -348,13 +349,35 @@ begin
   end;
 end;
 
+{ Obrazy bez systemu plików nie są błędem - wypisujemy, co o nich wiemy.
+  Wtyczka WCX pokazuje ten sam tekst jako wirtualny plik. }
+procedure ShowRawImageInfo(const AFileName: string);
+var
+  Image: TAtrImage;
+begin
+  Image := TAtrImage.CreateFromFile(AFileName);
+  try
+    Write(DescribeUnknownImage(Image, AFileName));
+  finally
+    Image.Free;
+  end;
+end;
+
 procedure CmdList(const AFileName, APath: string; ARecursive: Boolean);
 var
   Fs: TAtariFileSystem;
   FileCount, DirCount: Integer;
   TotalBytes: Int64;
 begin
-  Fs := OpenFileSystem(AFileName, False);
+  try
+    Fs := OpenFileSystem(AFileName, False);
+  except
+    on E: EAtariFsNoFileSystem do
+    begin
+      ShowRawImageInfo(AFileName);
+      Exit;
+    end;
+  end;
   try
     WriteLn(ExtractFileName(AFileName), ': ', Fs.Describe);
     FileCount := 0;

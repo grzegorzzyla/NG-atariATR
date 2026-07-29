@@ -290,8 +290,16 @@ sektorach. To normalne dla dem, gier i obrazów przygotowanych pod kartridże �
 i żadne narzędzie nie pokaże ich zawartości jako plików.
 
 Rdzeń zgłasza taki przypadek jako osobny stan (`EAtariFsNoFileSystem`), a nie
-jako błąd odczytu, żeby wtyczka i przyszłe GUI mogły powiedzieć, o co naprawdę
-chodzi.
+jako błąd odczytu — i oba interfejsy to wykorzystują, zamiast odbijać użytkownika:
+
+- `atrtool list` wypisuje, co o obrazie wiadomo: geometrię, czy nagłówek zgadza
+  się z rozmiarem pliku oraz zdekodowany rekord bootowy Atari (ile sektorów
+  wczytuje loader, pod jaki adres i gdzie skacze),
+- wtyczka **otwiera taki obraz** i pokazuje w nim jeden wirtualny plik tylko do
+  odczytu, `INFO-DYSK.TXT`, z tym samym opisem. Wejście w taki `.atr` w Total
+  Commanderze albo Double Commanderze wyjaśnia więc, co to jest, zamiast kończyć
+  się błędem. Zapis na takich obrazach jest odmawiany — nie ma katalogu ani mapy
+  wolnych sektorów, więc nadpisałby dane loadera.
 
 ## Struktura projektu
 
@@ -303,6 +311,7 @@ src/core/                 rdzeń — czysty Pascal, bez zależności graficznych
   Atari.Fs.Dos2.pas         Atari DOS 2.0S / 2.5 / MyDOS
   Atari.Fs.Sparta.pas       SpartaDOS / SDFS
   Atari.Fs.Detect.pas       rozpoznawanie FS, ujednoznacznianie sektorów bootu
+  Atari.RawInfo.pas         opis obrazów, w których nie ma systemu plików
   Atari.DosInstall.pas      przeniesienie DOS-a z obrazu wzorcowego
 src/cli/atrtool.dpr       narzędzie konsolowe
 src/plugin/               wtyczka WCX do Total Commandera

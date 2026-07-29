@@ -238,10 +238,12 @@ WITHFS=0; NOFS=0; CRASH=0
 while IFS= read -r f; do
     OUT=$("$TOOL" list "$f" -r 2>&1)
     RC=$?
-    if [ "$RC" = "0" ]; then
-        WITHFS=$((WITHFS + 1))
-    elif echo "$OUT" | grep -q "nie zawiera rozpoznawalnego systemu plików"; then
+    # Obrazy bez systemu plików nie są już błędem - atrtool wypisuje dla nich
+    # opis, więc rozpoznajemy je po nagłówku tego opisu, a nie po kodzie wyjścia.
+    if echo "$OUT" | grep -q "OBRAZ BEZ SYSTEMU PLIKÓW"; then
         NOFS=$((NOFS + 1))
+    elif [ "$RC" = "0" ]; then
+        WITHFS=$((WITHFS + 1))
     else
         CRASH=$((CRASH + 1))
         echo "  $(basename "$f"): $(echo "$OUT" | head -1)"
@@ -262,6 +264,11 @@ if [ -d "$ROOT/test-images" ] && ls "$ROOT"/test-images/*.atr >/dev/null 2>&1; t
         for IMG in "$ROOT"/test-images/*16m*.atr; do
             [ -f "$IMG" ] && set -- "$@" "$IMG"
         done
+
+        # Obraz bez systemu plików: świeżo utworzony i niesformatowany. Wtyczka
+        # ma go otworzyć i pokazać wirtualny plik z opisem, a nie odbić błędem.
+        RAW="$TMP/raw-nofs.atr"
+        "$TOOL" create "$RAW" sd >/dev/null 2>&1 && set -- "$@" "$RAW"
         if [ "$#" -gt 0 ] && "$ROOT/bin/wcx-harness" "$@" >"$TMP/wcx.log" 2>&1; then
             grep -c '^  OK' "$TMP/wcx.log" | sed 's/^/  sprawdzeń OK: /'
             # Osobno: czy wtyczka daje się wczytać dynamicznie, tak jak robi to

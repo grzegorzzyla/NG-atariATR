@@ -22,7 +22,8 @@ uses
   WcxHead,
   Atari.Atr,
   Atari.FileSystem,
-  Atari.Fs.Detect;
+  Atari.Fs.Detect,
+  Atari.RawInfo;
 
 { --- funkcje wymagane przez interfejs wtyczek pakujących --- }
 function OpenArchive(var ArchiveData: tOpenArchiveData): TArcHandle; stdcall;
@@ -66,16 +67,25 @@ type
   end;
 
   { Stan jednego otwartego archiwum. Uchwyt oddawany Total Commanderowi to
-    wskaźnik na taki obiekt. }
+    wskaźnik na taki obiekt.
+
+    Obrazy bez systemu plików (własny loader w sektorach bootu) też otwieramy -
+    wtedy Fs jest nil, a jedynym wpisem jest wirtualny plik z opisem obrazu.
+    Lepiej pokazać, co to jest, niż odbić użytkownika komunikatem o nieznanym
+    formacie. }
   TArchiveSession = class
   public
     FileName: string;
     Fs: TAtariFileSystem;
+    Image: TAtrImage;        { właściciel tylko w trybie bez systemu plików }
+    RawInfo: string;         { treść wirtualnego pliku }
     Entries: array of TWcxEntry;
-    Index: Integer;         { pozycja kursora dla ReadHeader }
+    Index: Integer;          { pozycja kursora dla ReadHeader }
     OpenMode: Integer;
     constructor Create(const AFileName: string; AOpenMode: Integer);
+    constructor CreateRaw(const AFileName: string; AImage: TAtrImage);
     destructor Destroy; override;
+    function IsRaw: Boolean;
     procedure BuildList;
     procedure AddEntriesFrom(const APath: string);
   end;
@@ -192,9 +202,37 @@ begin
   BuildList;
 end;
 
+constructor TArchiveSession.CreateRaw(const AFileName: string;
+  AImage: TAtrImage);
+begin
+  inherited Create;
+  FileName := AFileName;
+  OpenMode := PK_OM_LIST;
+  Fs := nil;
+  Image := AImage;
+  { Total Commander i Double Commander działają na Windows i Uniksie, ale plik
+    tekstowy z opisem czyta się wygodniej z CRLF w obu przypadkach. }
+  RawInfo := DescribeUnknownImage(AImage, AFileName, #13#10);
+
+  SetLength(Entries, 1);
+  Entries[0].AtariPath := RawInfoFileName;
+  Entries[0].DisplayPath := RawInfoFileName;
+  Entries[0].Size := Length(RawInfo);
+  Entries[0].IsDirectory := False;
+  Entries[0].Attributes := FILE_ATTRIBUTE_READONLY;
+  Entries[0].HasTimestamp := False;
+  Index := 0;
+end;
+
+function TArchiveSession.IsRaw: Boolean;
+begin
+  Result := Fs = nil;
+end;
+
 destructor TArchiveSession.Destroy;
 begin
   Fs.Free;
+  Image.Free;
   inherited Destroy;
 end;
 
@@ -249,9 +287,16 @@ begin
     Result := TArchiveSession.Create(AFileName, AOpenMode);
   except
     on E: EAtariFsNoFileSystem do
-      { Obraz bez systemu plików (własny loader w bootsektorach) - dla Total
-        Commandera to po prostu nieznany format, nie błąd krytyczny. }
-      AResult := E_UNKNOWN_FORMAT;
+      { Obraz bez systemu plików - własny loader w sektorach bootu. Zamiast
+        odbijać użytkownika, wpuszczamy go do środka i pokazujemy wirtualny
+        plik z opisem obrazu. }
+      try
+        Result := TArchiveSession.CreateRaw(AFileName,
+          TAtrImage.CreateFromFile(AFileName));
+      except
+        on E2: Exception do
+          AResult := E_UNKNOWN_FORMAT;
+      end;
     on E: EAtrError do
       AResult := E_BAD_ARCHIVE;
     on E: EAtariFsError do
@@ -363,7 +408,17 @@ begin
     Exit(0);
 
   try
-    Data := Session.Fs.ReadFile(Entry.AtariPath);
+    if Session.IsRaw then
+    begin
+      { Wirtualny plik z opisem obrazu - nie ma go na dyskietce, generujemy
+        go przy otwarciu archiwum. }
+      Data := nil;
+      SetLength(Data, Length(Session.RawInfo));
+      if Length(Data) > 0 then
+        Move(PAnsiChar(AnsiString(Session.RawInfo))^, Data[0], Length(Data));
+    end
+    else
+      Data := Session.Fs.ReadFile(Entry.AtariPath);
 
     if Operation = PK_TEST then
     begin
@@ -530,6 +585,26 @@ begin
 end;
 
 { Wspólna implementacja pakowania dla wersji ANSI i Unicode. }
+{ Czy w ten obraz wolno pisać. Obrazy bez systemu plików otwieramy do
+  przeglądania, ale zapis na nich to zniszczenie danych loadera. }
+function CanBeWritten(const AFileName: string): Boolean;
+var
+  Fs: TAtariFileSystem;
+begin
+  Result := False;
+  try
+    Fs := OpenFileSystemFromFile(AFileName);
+    try
+      Result := True;
+    finally
+      Fs.Free;
+    end;
+  except
+    on E: Exception do
+      Result := False;
+  end;
+end;
+
 { Nazwa docelowa na obrazie: reguły bierze system plików, a jeśli dwa pliki
   z tej samej operacji zderzą się po skróceniu do 8.3, dokładamy licznik.
   Kolizja z plikiem już leżącym na obrazie to inna sprawa - tam nadpisanie
@@ -591,6 +666,11 @@ begin
   { Obrazu nie zakładamy - patrz komentarz w GetPackerCaps. }
   if not FileExists(APackedFile) then
     Exit(E_EOPEN);
+
+  { Obraz bez systemu plików: nie ma katalogu ani mapy wolnych sektorów, więc
+    każdy zapis nadpisałby dane loadera. Odmawiamy zamiast niszczyć obraz. }
+  if not CanBeWritten(APackedFile) then
+    Exit(E_NOT_SUPPORTED);
 
   Used := TStringList.Create;
   try
@@ -698,6 +778,9 @@ var
 begin
   Result := 0;
   Fs := nil;
+
+  if not CanBeWritten(APackedFile) then
+    Exit(E_NOT_SUPPORTED);
   try
     Fs := OpenFileSystemFromFile(APackedFile);
     Fs.Image.FileName := APackedFile;
@@ -783,18 +866,21 @@ end;
 
 function CanYouHandleThisFileCommon(const AFileName: string): Boolean;
 var
-  Fs: TAtariFileSystem;
+  Image: TAtrImage;
 begin
+  { Wystarczy, że plik jest obrazem dyskietki Atari - bez systemu plików też go
+    otwieramy, tylko pokazujemy wirtualny opis zamiast listy plików. Gdyby ta
+    funkcja mówiła "nie", rozpoznawanie po zawartości pomijałoby takie obrazy. }
   Result := False;
   try
-    Fs := OpenFileSystemFromFile(AFileName);
+    Image := TAtrImage.CreateFromFile(AFileName);
     try
-      Result := True;
+      Result := Image.SectorCount > 0;
     finally
-      Fs.Free;
+      Image.Free;
     end;
   except
-    { Obraz nieplikowy albo nie-ATR: po prostu nie nasz plik. }
+    { Nie obraz dyskietki - nie nasz plik. }
     on E: Exception do
       Result := False;
   end;
