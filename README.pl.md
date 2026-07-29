@@ -18,9 +18,11 @@ Do każdego [wydania](../../releases) dołączone są gotowe binarki:
 |------|------------|
 | `atrtool-X.Y-windows-x64.exe` | narzędzie konsolowe, Windows 64-bit |
 | `atrtool-X.Y-macos-arm64` | narzędzie konsolowe, Apple Silicon |
-| `AtrWcx-X.Y.zip` | wtyczka do Total Commandera (64-bit) — przeciągnij na TC |
-| `AtrWcx-X.Y-macos-arm64.wcx` | wtyczka do Double Commandera, Apple Silicon |
-| `AtrWcx-X.Y-linux-x86_64.wcx` | wtyczka do Double Commandera, Linux |
+| `AtrWcx-X.Y.zip` | wtyczka **pakująca** do Total Commandera — przeciągnij na TC |
+| `AtrWfx-X.Y.zip` | wtyczka **systemu plików** do TC — tak samo, osobna paczka |
+| `AtrWcx-X.Y-macos-arm64.wcx` | wtyczka pakująca do Double Commandera, Apple Silicon |
+| `AtrWfx-X.Y-macos-arm64.wfx` | wtyczka systemu plików do DC, Apple Silicon |
+| `AtrWcx-X.Y-linux-x86_64.wcx`, `AtrWfx-X.Y-linux-x86_64.wfx` | te same dwie dla Linuksa |
 
 Wydania buduje GitHub Actions osobno na każdej platformie, więc binarki dla Maca
 z Intelem i Linuksa powstają natywnie. 32-bitowej `.wcx` w wydaniach nie ma —
@@ -42,10 +44,13 @@ Dwie rzeczy na jednym silniku:
   obrazów ATR/XFD: formatowanie, dodawanie i usuwanie plików, podkatalogi oraz
   zrobienie z obrazu dysku bootowalnego przez przeniesienie DOS-a z obrazu
   wzorcowego.
-- **Wtyczka pakująca (WCX)** do **Total Commandera** na Windows oraz do
-  **Double Commandera** na macOS i Linuksie — plik `.atr` otwierany jak
-  archiwum: przeglądanie drzewa katalogów, kopiowanie plików w obie strony,
-  usuwanie.
+- **Dwie wtyczki do Total Commandera i Double Commandera** (Windows, macOS,
+  Linux):
+  - **pakująca (WCX)** — plik `.atr` otwierany jak archiwum: przeglądanie drzewa
+    katalogów, kopiowanie w obie strony, tworzenie katalogów, usuwanie;
+  - **systemu plików (WFX)** — wszystko powyżej plus to, na co interfejs
+    archiwów nie ma funkcji: zmiana nazwy, przenoszenie w obrębie obrazu,
+    atrybuty, daty plików i dodatkowe kolumny w panelu.
 
 Rdzeń to czysty Object Pascal bez zależności od bibliotek graficznych, więc ten
 sam kod kompiluje się we Free Pascalu (macOS, Linux, Windows) i w Delphi.
@@ -134,7 +139,26 @@ systemu plików, z transliteracją polskich liter:
 DOS 2 wymaga litery na pierwszej pozycji i nie dopuszcza podkreślenia — stąd
 różnica w kolumnie MyDOS.
 
-## Wtyczka do Total Commandera
+## Wtyczki do menedżerów plików
+
+Dwie wtyczki na jednym rdzeniu, do różnych potrzeb:
+
+| | Pakująca (WCX) | System plików (WFX) |
+|---|---|---|
+| Wejście w `.atr` kliknięty w panelu | tak | nie — obrazy bierze z listy |
+| Przeglądanie, kopiowanie, usuwanie | tak | tak |
+| Tworzenie katalogu | tak | tak |
+| **Zmiana nazwy** (`F2`) | nie | tak |
+| **Przenoszenie w obrębie obrazu** | nie | tak |
+| **Atrybuty** (blokada Atari ↔ tylko do odczytu) | nie | tak |
+| **Daty plików** (SpartaDOS) | nie | tak |
+| **Dodatkowe kolumny w panelu** | nie | tak |
+
+Jeśli chcesz tylko zajrzeć do klikniętego `.atr`, wystarczy wtyczka pakująca.
+Jeśli chcesz zarządzać zawartością obrazu jak dyskiem, dołóż wtyczkę systemu
+plików — nie kolidują ze sobą.
+
+### Wtyczka pakująca
 
 Weź `AtrWcx-X.Y.zip` ze strony [Releases](../../releases) (albo zbuduj sam — patrz
 [Budowanie](#budowanie)) i przeciągnij na okno Total Commandera: dołączony
@@ -169,26 +193,20 @@ plików w ogóle ją wywołał.
 > do tej samej paczki i ustaw na niego `file=`; wtedy 64-bitowy TC sam wybierze
 > `.wcx64` z tego archiwum.
 
-### Dwie wtyczki, różne zadania
+### Wtyczka systemu plików
 
-Wtyczka pakująca powyżej jest tym, czego chcesz do „widzę `.atr`, chcę zajrzeć
-do środka". Druga, **wtyczka systemu plików** (WFX), dodaje to, na co interfejs
-archiwów nie ma po prostu żadnych funkcji:
+`AtrWfx-X.Y.zip` instaluje się tak samo jak paczka wtyczki pakującej (ma własny
+`pluginst.inf`; do Double Commandera bierzesz natywną `AtrWfx-*.wfx`). Pojawia się
+jako **Atari ATR** wśród połączeń sieciowych i nie jest przypisana do żadnego
+konkretnego pliku.
 
-| | Pakująca (WCX) | System plików (WFX) |
-|---|---|---|
-| Wejście w `.atr` z panelu | tak | nie — obrazy bierze z listy |
-| Przeglądanie, kopiowanie, usuwanie | tak | tak |
-| Tworzenie katalogu | tak | tak |
-| **Zmiana nazwy** (`F2`) | nie | tak |
-| **Przenoszenie w obrębie obrazu** | nie | tak |
-| **Atrybuty** (blokada Atari ↔ tylko do odczytu) | nie | tak |
-| **Daty plików** (SpartaDOS) | nie | tak |
-| **Dodatkowe kolumny w panelu** (sektor startowy, liczba sektorów, system plików, flagi Atari) | nie | tak |
+Dodatkowe kolumny pokazują to, na co w sztywnej liście archiwum nie ma miejsca:
+sektor startowy, liczbę sektorów, system plików obrazu, flagę 16-bitowych linków
+i atrybuty atarowskie — sortowalne jak każda inna kolumna.
 
-Instaluje się ją tak samo (`AtrWfx.wfx64` dla 64-bitowego Total Commandera,
-`build/build-wfx-native.sh` dla natywnej `AtrWfx.wfx` w Double Commanderze).
-Pojawia się wtedy jako **Atari ATR** wśród połączeń sieciowych.
+Daty plików działają tam, gdzie format je ma: SpartaDOS przechowuje datę i czas
+każdego pliku, więc kopiowanie do takiego obrazu zachowuje datę z dysku. MyDOS
+nie ma pola daty w ogóle i wtyczka to zgłasza, zamiast udawać, że się udało.
 
 Wtyczka systemu plików nie jest przyklejona do klikniętego pliku, więc musi
 wiedzieć, które obrazy pokazać. Po wejściu znajdziesz w niej jeden plik,
@@ -241,12 +259,20 @@ brew install fpc          # albo pakiet fpc z dystrybucji
 ./build/build.sh          # -> bin/atrtool
 ```
 
-### Wtyczka
+### Wtyczki
 
 Na Windows wystarczy Free Pascal albo Lazarus:
 
 ```sh
-build/build-wcx.sh win64      # albo win32
+build/build-wcx.sh win64      # wtyczka pakująca      -> AtrWcx.wcx64
+build/build-wfx.sh win64      # wtyczka systemu plików -> AtrWfx.wfx64
+```
+
+Na macOS i Linuksie natywne wersje dla Double Commandera:
+
+```sh
+build/build-wcx-native.sh     # -> bin/AtrWcx.wcx
+build/build-wfx-native.sh     # -> bin/AtrWfx.wfx
 ```
 
 Na macOS i Linuksie potrzebny jest cross-kompilator FPC na Windows. Buduje się
@@ -261,12 +287,13 @@ make -j8 crossall CPU_TARGET=x86_64 OS_TARGET=win64 \
 make crossinstall CPU_TARGET=x86_64 OS_TARGET=win64 INSTALL_PREFIX=~/fpc-cross
 
 FPC_CROSS_ROOT=~/fpc-cross build/build-wcx.sh win64
+FPC_CROSS_ROOT=~/fpc-cross build/build-wfx.sh win64
 ```
 
 Flagi `-XR`/`-Fl` są na macOS konieczne, bo `make` woła kompilator z `-n`,
 co pomija `fpc.cfg`, a razem z nim ścieżki do SDK.
 
-Wersji 32-bitowej **nie da się cross-kompilować na Macu z ARM**: FPC odmawia
+Wersji 32-bitowej (`.wcx`/`.wfx`) **nie da się cross-kompilować na Macu z ARM**: FPC odmawia
 budowania na i386 z platformy bez 80-bitowego typu zmiennoprzecinkowego. Nie buduje
 jej też CI — Free Pascal na runnerze Windows celuje wyłącznie w x86_64. Jeśli jej
 potrzebujesz, zbuduj ją na Windows z **32-bitową** instalacją FPC albo Lazarusa:
@@ -322,10 +349,14 @@ Poprawność nie jest tu deklaracją — każdy punkt poniżej wynika z
 - **Obraz z 16-bitowymi linkami naprawdę się uruchamia**: obraz MyDOS 8 MB
   utworzony tym kodem (17 sektorów VTOC, załatana maska linków) bootuje się na
   prawdziwym MyDOS-ie w emulatorze, z podkatalogiem widocznym w menu DOS-a.
-- **Wtyczka testowana bez Windows**: `tests/wcx-harness` woła funkcje wtyczki
-  dokładnie w kolejności używanej przez Total Commandera — otwarcie, przejście
-  po nagłówkach, `PK_EXTRACT`, `PackFilesW`, `DeleteFilesW` — na obrazach MyDOS
-  i SpartaDOS 16 MB. 38 sprawdzeń, wszystkie przechodzą.
+- **Obie wtyczki testowane bez Windows**: `tests/wcx-harness` (67 sprawdzeń)
+  i `tests/wfx-harness` (57 sprawdzeń) wołają funkcje wtyczek dokładnie
+  w kolejności używanej przez menedżer plików, na obrazach MyDOS i SpartaDOS
+  16 MB — razem z operacjami, które umie tylko wtyczka systemu plików: zmianą
+  nazwy, przenoszeniem w obrębie obrazu, atrybutami, datami i własnymi
+  kolumnami. `tests/wcx-loadcheck` i `tests/wfx-loadcheck` sprawdzają, że każda
+  funkcja jest odnajdywalna przez `dlopen`/`dlsym` — to ta kontrola wyłapała
+  pułapkę z podkreśleniem w nazwach symboli na macOS.
 - **Zapis w systemach plików** sprawdzany na geometriach SD, DD, 8 MB i 16 MB
   w obu systemach: dane wracają bajtowo identyczne, a licznik wolnych sektorów
   wraca dokładnie do wartości po formatowaniu, gdy wszystko zostanie usunięte.

@@ -17,9 +17,11 @@ Ready-made binaries are attached to every [release](../../releases):
 |------|------------|
 | `atrtool-X.Y-windows-x64.exe` | command line tool, 64-bit Windows |
 | `atrtool-X.Y-macos-arm64` | command line tool, Apple Silicon |
-| `AtrWcx-X.Y.zip` | Total Commander plugin (64-bit) — drag onto TC to install |
-| `AtrWcx-X.Y-macos-arm64.wcx` | Double Commander plugin, Apple Silicon |
-| `AtrWcx-X.Y-linux-x86_64.wcx` | Double Commander plugin, Linux |
+| `AtrWcx-X.Y.zip` | Total Commander **packer** plugin — drag onto TC to install |
+| `AtrWfx-X.Y.zip` | Total Commander **file system** plugin — same, separate package |
+| `AtrWcx-X.Y-macos-arm64.wcx` | Double Commander packer plugin, Apple Silicon |
+| `AtrWfx-X.Y-macos-arm64.wfx` | Double Commander file system plugin, Apple Silicon |
+| `AtrWcx-X.Y-linux-x86_64.wcx`, `AtrWfx-X.Y-linux-x86_64.wfx` | the same two for Linux |
 
 Releases are built per platform by GitHub Actions, so the Intel Mac and Linux
 artifacts come from native builds. A 32-bit `.wcx` is not among them — see
@@ -39,9 +41,13 @@ Two things share one engine:
 - **`atrtool`** — a command line tool to create, inspect and modify ATR/XFD
   images: format them, add and remove files, make subdirectories, and turn an
   image into a bootable disk by transplanting a DOS from a template image.
-- **A packer plugin (WCX)** for **Total Commander** on Windows and for
-  **Double Commander** on macOS and Linux — open an `.atr` file like an archive:
-  browse the directory tree, copy files in and out, delete them.
+- **Two plugins for Total Commander and Double Commander** (Windows, macOS,
+  Linux):
+  - a **packer plugin (WCX)** — open an `.atr` like an archive: browse the
+    directory tree, copy files in and out, create directories, delete;
+  - a **file system plugin (WFX)** — everything above plus what the archive
+    interface has no functions for: renaming, moving inside the image,
+    attributes, file dates and extra panel columns.
 
 The engine is plain Object Pascal with no GUI dependencies, so the same code
 compiles under Free Pascal (macOS, Linux, Windows) and Delphi.
@@ -130,7 +136,26 @@ system, with Polish letters transliterated:
 DOS 2 requires a letter in the first position and allows no underscore, which is
 why the MyDOS column differs.
 
-## Total Commander plugin
+## File manager plugins
+
+Two plugins share the engine, and they answer different needs:
+
+| | Packer (WCX) | File system (WFX) |
+|---|---|---|
+| Enter an `.atr` clicked in the panel | yes | no — images come from a list |
+| Browse, copy in and out, delete | yes | yes |
+| Create directory | yes | yes |
+| **Rename** (`F2`) | no | yes |
+| **Move within the image** | no | yes |
+| **Attributes** (Atari lock ↔ read-only) | no | yes |
+| **File dates** (SpartaDOS) | no | yes |
+| **Extra panel columns** | no | yes |
+
+If you only want to look inside an `.atr` you clicked, install the packer plugin.
+If you want to manage image contents like a drive, add the file system plugin too
+— they coexist without conflict.
+
+### Packer plugin
 
 Grab `AtrWcx-X.Y.zip` from the [Releases](../../releases) page (or build it
 yourself — see [Building](#building)) and drag it onto a Total Commander
@@ -166,26 +191,19 @@ whether the file manager called the plugin at all.
 > package and point `file=` at it; a 64-bit TC then picks the `.wcx64` from the
 > same archive by itself.
 
-### Two plugins, different jobs
+### File system plugin
 
-The packer plugin above is the one you want for "I see an `.atr`, let me look
-inside". A second, **file system plugin** (WFX) adds what the archive interface
-simply has no functions for:
+Install `AtrWfx-X.Y.zip` the same way as the packer package (it carries its own
+`pluginst.inf`; for Double Commander take the native `AtrWfx-*.wfx`). It then
+appears as **Atari ATR** among network connections, not tied to any single file.
 
-| | Packer (WCX) | File system (WFX) |
-|---|---|---|
-| Enter an `.atr` from the panel | yes | no — images come from a list |
-| Browse, copy in/out, delete | yes | yes |
-| Create directory | yes | yes |
-| **Rename** (`F2`) | no | yes |
-| **Move within the image** | no | yes |
-| **Set attributes** (Atari lock ↔ read-only) | no | yes |
-| **Set file dates** (SpartaDOS) | no | yes |
-| **Extra panel columns** (start sector, sector count, file system, Atari flags) | no | yes |
+The extra panel columns show what a fixed archive listing has no room for:
+starting sector, sector count, the image's file system, the 16-bit link flag and
+Atari attributes — sortable, like any other column.
 
-Install it the same way (`AtrWfx.wfx64` for 64-bit Total Commander,
-`build/build-wfx-native.sh` for a native `AtrWfx.wfx` under Double Commander).
-It then appears as **Atari ATR** among network connections.
+File dates work only where the format has them: SpartaDOS stores a date and time
+per file, so copying into such an image preserves the date from disk. MyDOS has no
+date field at all and the plugin reports that instead of pretending it worked.
 
 Because a file system plugin is not tied to a clicked file, it needs to know
 which images to show. Enter it and you will find one file, `_LISTA-OBRAZOW.TXT`:
@@ -238,12 +256,20 @@ brew install fpc          # or your distribution's fpc package
 ./build/build.sh          # -> bin/atrtool
 ```
 
-### The plugin
+### The plugins
 
 On Windows, Free Pascal or Lazarus is enough:
 
 ```sh
-build/build-wcx.sh win64      # or win32
+build/build-wcx.sh win64      # packer plugin      -> AtrWcx.wcx64
+build/build-wfx.sh win64      # file system plugin -> AtrWfx.wfx64
+```
+
+On macOS and Linux the native builds for Double Commander are:
+
+```sh
+build/build-wcx-native.sh     # -> bin/AtrWcx.wcx
+build/build-wfx-native.sh     # -> bin/AtrWfx.wfx
 ```
 
 On macOS or Linux you need an FPC cross-compiler for Windows. Build it once:
@@ -257,12 +283,13 @@ make -j8 crossall CPU_TARGET=x86_64 OS_TARGET=win64 \
 make crossinstall CPU_TARGET=x86_64 OS_TARGET=win64 INSTALL_PREFIX=~/fpc-cross
 
 FPC_CROSS_ROOT=~/fpc-cross build/build-wcx.sh win64
+FPC_CROSS_ROOT=~/fpc-cross build/build-wfx.sh win64
 ```
 
 The `-XR`/`-Fl` flags are required on macOS because `make` invokes the compiler
 with `-n`, which skips `fpc.cfg` and with it the SDK paths.
 
-A 32-bit `.wcx` **cannot be cross-compiled on an ARM Mac**: FPC refuses to target
+A 32-bit `.wcx`/`.wfx` **cannot be cross-compiled on an ARM Mac**: FPC refuses to target
 i386 from a host without an 80-bit extended floating point type. It is also not
 built by CI — the Windows runner's Free Pascal only targets x86_64. If you need it,
 build it on Windows with a **32-bit** FPC or Lazarus installation:
@@ -316,10 +343,13 @@ Correctness here is not self-reported: every claim below is produced by
 - **A 16-bit-link image actually boots**: an 8 MB MyDOS image created by this
   code (17 VTOC sectors, patched link mask) boots on real MyDOS in an emulator,
   with its subdirectory visible in the DOS menu.
-- **The plugin is tested without Windows**: `tests/wcx-harness` calls the plugin
-  functions in exactly the order Total Commander uses — open, iterate headers,
-  `PK_EXTRACT`, `PackFilesW`, `DeleteFilesW` — on MyDOS and SpartaDOS 16 MB
-  images. 38 checks, all passing.
+- **Both plugins are tested without Windows**: `tests/wcx-harness` (67 checks)
+  and `tests/wfx-harness` (57 checks) call the plugin functions in exactly the
+  order a file manager uses, on MyDOS and SpartaDOS 16 MB images — including the
+  operations only the file system plugin can do: renaming, moving inside the
+  image, attributes, dates and custom columns. `tests/wcx-loadcheck` and
+  `tests/wfx-loadcheck` verify every entry point resolves through
+  `dlopen`/`dlsym`, the check that caught the macOS symbol-underscore trap.
 - **File system writes** are checked on SD, DD, 8 MB and 16 MB geometries in
   both file systems: extracted data is byte-identical, and the free sector count
   returns exactly to its post-format value after everything is deleted. For SDFS
