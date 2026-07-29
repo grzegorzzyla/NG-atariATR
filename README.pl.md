@@ -147,9 +147,16 @@ i dodaje pliki (także do podkatalogów), usuwa je oraz rozpoznaje obrazy
 **po zawartości**, a nie po rozszerzeniu — więc plik `.atr`, który jest
 w rzeczywistości dyskiem sektorowym, nie udaje pustego archiwum.
 
-Świadomie **nie tworzy obrazów** i nie zgłasza się do `Alt+F5`: nowy obraz
-wymaga decyzji o geometrii, systemie plików i DOS-ie, a to należy do `atrtool`,
-nie do okienka pakowania.
+**Nie tworzy obrazów**: nowy obraz wymaga decyzji o geometrii, systemie plików
+i DOS-ie, a to należy do `atrtool`, nie do okienka pakowania. Total Commander
+pokazuje `.atr` w okienku pakowania, bo odebranie wtyczce `PK_CAPS_NEW` odbiera
+jej także możliwość dodawania plików do istniejącego obrazu — więc tworzenie jest
+odrzucane czytelnym błędem.
+
+Jeśli coś nie działa tak, jak powinno, utwórz pusty plik `AtrWcx.log` w katalogu
+z obrazem `.atr`. Wtyczka dopisuje wtedy wiersz przy każdej operacji, o którą
+została poproszona — a to odpowiada na pierwsze sensowne pytanie: czy menedżer
+plików w ogóle ją wywołał.
 
 > **Wymaga 64-bitowego Total Commandera.** Wersja 32-bitowa w ogóle nie wczytuje
 > plików `.wcx64`, więc paczka nie zostanie rozpoznana jako wtyczka — TC po

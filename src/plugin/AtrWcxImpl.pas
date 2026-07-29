@@ -116,6 +116,32 @@ begin
       Result[I] := '/';
 end;
 
+{ Log diagnostyczny. Włącza go samo istnienie pliku AtrWcx.log w katalogu
+  obrazu - bez zmiennych środowiskowych i konfiguracji, których w menedżerze
+  plików nie ma jak ustawić. Dzięki temu da się sprawdzić, czy menedżer w ogóle
+  woła daną funkcję wtyczki, zamiast zgadywać z komunikatu w okienku. }
+procedure LogLine(const AArchiveName, AText: string);
+var
+  Path: string;
+  F: TextFile;
+begin
+  Path := ExtractFilePath(AArchiveName) + 'AtrWcx.log';
+  if not FileExists(Path) then
+    Exit;
+  try
+    AssignFile(F, Path);
+    Append(F);
+    try
+      WriteLn(F, FormatDateTime('yyyy-mm-dd hh:nn:ss', Now), '  ', AText);
+    finally
+      CloseFile(F);
+    end;
+  except
+    on E: Exception do
+      { Log nie może przewrócić operacji na plikach. };
+  end;
+end;
+
 function FileSizeOfPath(const AFileName: string): Int64;
 var
   Rec: TSearchRec;
@@ -283,6 +309,7 @@ function DoOpenArchive(const AFileName: string; AOpenMode: Integer;
 begin
   Result := nil;
   AResult := 0;
+  LogLine(AFileName, Format('OpenArchive: tryb %d', [AOpenMode]));
   try
     Result := TArchiveSession.Create(AFileName, AOpenMode);
   except
@@ -665,12 +692,22 @@ begin
 
   { Obrazu nie zakładamy - patrz komentarz w GetPackerCaps. }
   if not FileExists(APackedFile) then
-    Exit(E_EOPEN);
+  begin
+    LogLine(APackedFile, 'PackFiles: odmowa - obraz nie istnieje, ' +
+      'tworzenie obrazów należy do atrtool');
+    Exit(E_NOT_SUPPORTED);
+  end;
+
+  LogLine(APackedFile, Format('PackFiles: %d plik(ów), podkatalog "%s"',
+    [AList.Count, ASubPath]));
 
   { Obraz bez systemu plików: nie ma katalogu ani mapy wolnych sektorów, więc
     każdy zapis nadpisałby dane loadera. Odmawiamy zamiast niszczyć obraz. }
   if not CanBeWritten(APackedFile) then
+  begin
+    LogLine(APackedFile, 'PackFiles: odmowa - brak systemu plików w obrazie');
     Exit(E_NOT_SUPPORTED);
+  end;
 
   Used := TStringList.Create;
   try
@@ -711,6 +748,7 @@ begin
       end;
 
       Fs.Save;
+      LogLine(APackedFile, 'PackFiles: zapisano obraz');
 
       if (AFlags and PK_PACK_MOVE_FILES) <> 0 then
         for I := 0 to AList.Count - 1 do
@@ -779,8 +817,12 @@ begin
   Result := 0;
   Fs := nil;
 
+  LogLine(APackedFile, Format('DeleteFiles: %d pozycji', [AList.Count]));
   if not CanBeWritten(APackedFile) then
+  begin
+    LogLine(APackedFile, 'DeleteFiles: odmowa - brak systemu plików w obrazie');
     Exit(E_NOT_SUPPORTED);
+  end;
   try
     Fs := OpenFileSystemFromFile(APackedFile);
     Fs.Image.FileName := APackedFile;
@@ -856,12 +898,13 @@ end;
 
 function GetPackerCaps: Integer; stdcall;
 begin
-  { Bez PK_CAPS_NEW: wtyczka świadomie nie tworzy obrazów. Nowy obraz wymaga
-    decyzji o geometrii, systemie plików i ewentualnym DOS-ie, a na to jest
-    atrtool (create + format + installdos). Dzięki temu Total Commander nie
-    proponuje .atr w okienku pakowania. }
-  Result := PK_CAPS_MODIFY or PK_CAPS_MULTIPLE or PK_CAPS_DELETE or
-    PK_CAPS_BY_CONTENT;
+  { PK_CAPS_NEW musi tu być, mimo że obrazów nie tworzymy. Dokumentacja mówi, że
+    do wołania PackFiles wystarczy PK_CAPS_MODIFY, ale w praktyce Total Commander
+    bez PK_CAPS_NEW odmawia dodawania plików komunikatem "funkcja
+    nieobsługiwana". Tworzenie nowego obrazu odrzucamy w PackFiles - wymaga
+    decyzji o geometrii i systemie plików, a na to jest atrtool. }
+  Result := PK_CAPS_NEW or PK_CAPS_MODIFY or PK_CAPS_MULTIPLE or
+    PK_CAPS_DELETE or PK_CAPS_BY_CONTENT;
 end;
 
 function CanYouHandleThisFileCommon(const AFileName: string): Boolean;

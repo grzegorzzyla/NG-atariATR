@@ -143,9 +143,16 @@ extracts and adds files (including into subdirectories), deletes them, and
 recognises images **by content**, not by extension — so an `.atr` file that is
 really a raw-sector disk is not shown as an empty archive.
 
-It deliberately **does not create images**, and does not register for `Alt+F5`:
-a new image needs decisions about geometry, file system and DOS that belong in
-`atrtool`, not in a packer dialog.
+It **does not create images**: a new image needs decisions about geometry, file
+system and DOS that belong in `atrtool`, not in a packer dialog. Total Commander
+does list `.atr` in its pack dialog, because withholding `PK_CAPS_NEW` also stops
+it from adding files to an existing image — so creation is refused with a clear
+error instead.
+
+If something does not work as expected, create an empty file named `AtrWcx.log`
+in the same directory as the `.atr`. The plugin then appends a line for every
+operation it is asked to perform, which answers the first question worth asking:
+whether the file manager called the plugin at all.
 
 > **Requires 64-bit Total Commander.** The 32-bit version does not load
 > `.wcx64` files at all, so the package is not recognised as a plugin — TC just
