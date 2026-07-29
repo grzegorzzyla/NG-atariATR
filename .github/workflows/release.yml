@@ -35,12 +35,16 @@ jobs:
           V="${{ inputs.version || steps.ver.outputs.v }}"
           ./build/build.sh
           ./build/build-wcx-native.sh
+          ./build/build-wfx-native.sh
           mkdir -p out
           cp bin/atrtool "out/atrtool-$V-linux-x86_64"
           cp bin/AtrWcx.wcx "out/AtrWcx-$V-linux-x86_64.wcx"
+          cp bin/AtrWfx.wfx "out/AtrWfx-$V-linux-x86_64.wfx"
 
-      - name: Wtyczka musi być odnajdywalna dynamicznie
-        run: ./bin/wcx-loadcheck bin/AtrWcx.wcx
+      - name: Wtyczki muszą być odnajdywalne dynamicznie
+        run: |
+          ./bin/wcx-loadcheck bin/AtrWcx.wcx
+          ./bin/wfx-loadcheck bin/AtrWfx.wfx
 
       - name: Testy systemów plików
         run: ./tests/run-tests.sh "$(mktemp -d)"
@@ -68,12 +72,16 @@ jobs:
           V="${{ inputs.version || steps.ver.outputs.v }}"
           ./build/build.sh
           ./build/build-wcx-native.sh
+          ./build/build-wfx-native.sh
           mkdir -p out
           cp bin/atrtool "out/atrtool-$V-macos-arm64"
           cp bin/AtrWcx.wcx "out/AtrWcx-$V-macos-arm64.wcx"
+          cp bin/AtrWfx.wfx "out/AtrWfx-$V-macos-arm64.wfx"
 
-      - name: Wtyczka musi być odnajdywalna dynamicznie
-        run: ./bin/wcx-loadcheck bin/AtrWcx.wcx
+      - name: Wtyczki muszą być odnajdywalne dynamicznie
+        run: |
+          ./bin/wcx-loadcheck bin/AtrWcx.wcx
+          ./bin/wfx-loadcheck bin/AtrWfx.wfx
 
       - name: Testy systemów plików
         run: ./tests/run-tests.sh "$(mktemp -d)"
@@ -105,12 +113,16 @@ jobs:
           V="${{ inputs.version || steps.ver.outputs.v }}"
           ./build/build.sh
           ./build/build-wcx-native.sh
+          ./build/build-wfx-native.sh
           mkdir -p out
           cp bin/atrtool "out/atrtool-$V-macos-x86_64"
           cp bin/AtrWcx.wcx "out/AtrWcx-$V-macos-x86_64.wcx"
+          cp bin/AtrWfx.wfx "out/AtrWfx-$V-macos-x86_64.wfx"
 
-      - name: Wtyczka musi być odnajdywalna dynamicznie
-        run: ./bin/wcx-loadcheck bin/AtrWcx.wcx
+      - name: Wtyczki muszą być odnajdywalne dynamicznie
+        run: |
+          ./bin/wcx-loadcheck bin/AtrWcx.wcx
+          ./bin/wfx-loadcheck bin/AtrWfx.wfx
 
       - uses: actions/upload-artifact@v4
         with:
@@ -148,8 +160,11 @@ jobs:
               -oatrtool.exe src/cli/atrtool.dpr
           fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin -FUunits/win64 \
               -FEbin -oAtrWcx.wcx64 src/plugin/AtrWcx.lpr
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin -FUunits/win64 \
+              -FEbin -oAtrWfx.wfx64 src/plugin/AtrWfx.lpr
           cp bin/atrtool.exe "out/atrtool-$V-windows-x64.exe"
           cp bin/AtrWcx.wcx64 out/
+          cp bin/AtrWfx.wfx64 out/
 
       # Wtyczki 32-bitowej tu nie budujemy. Instalacja Lazarusa z Chocolatey
       # zawiera tylko ppcx64, który odrzuca -Twin32 ("Illegal parameter"),
@@ -167,6 +182,9 @@ jobs:
           fpc -Mdelphi -Sh -O2 -vew -Fusrc/plugin -FUunits/win64-check -FEbin \
               -owcx-loadcheck.exe tests/wcx-loadcheck.lpr
           ./bin/wcx-loadcheck.exe bin/AtrWcx.wcx64
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/plugin -FUunits/win64-check -FEbin \
+              -owfx-loadcheck.exe tests/wfx-loadcheck.lpr
+          ./bin/wfx-loadcheck.exe bin/AtrWfx.wfx64
 
       - uses: actions/upload-artifact@v4
         with:
@@ -208,10 +226,22 @@ jobs:
               FILE_ENTRY="AtrWcx.wcx64"
             fi
             sed "s/^file=.*/file=$FILE_ENTRY/" dist/pluginst.inf >pkg/pluginst.inf
-            (cd pkg && zip -q "../assets/AtrWcx-$V.zip" *)
+              (cd pkg && zip -q "../assets/AtrWcx-$V.zip" *)
             rm -f assets/AtrWcx.wcx64 assets/AtrWcx.wcx
           else
             echo "::warning::brak wtyczki dla Windows - wydanie bez paczki dla Total Commandera"
+          fi
+
+          # Wtyczka systemu plików ma własny pluginst.inf (type=wfx), więc idzie
+          # w osobnej paczce - jedno archiwum nie może opisywać dwóch wtyczek.
+          if [ -f assets/AtrWfx.wfx64 ]; then
+            mkdir -p pkgwfx
+            cp assets/AtrWfx.wfx64 pkgwfx/
+            cp dist/pluginst-wfx.inf pkgwfx/pluginst.inf
+            (cd pkgwfx && zip -q "../assets/AtrWfx-$V.zip" *)
+            rm -f assets/AtrWfx.wfx64
+          else
+            echo "::warning::brak wtyczki systemu plików dla Windows"
           fi
 
           if [ -z "$(ls -A assets)" ]; then
