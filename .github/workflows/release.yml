@@ -151,16 +151,47 @@ jobs:
           cp bin/atrtool.exe "out/atrtool-$V-windows-x64.exe"
           cp bin/AtrWcx.wcx64 out/
 
-      # Wersja 32-bitowa wymaga kompilatora i386, którego instalacja Lazarusa
-      # nie musi zawierać. Jest przydatna (32-bitowy Total Commander wciąż jest
-      # w użyciu), ale nie na tyle, żeby blokować wydanie.
+      # Wersja 32-bitowa wymaga kompilatora i386, a instalacja Lazarusa
+      # 64-bitowego zawiera tylko ppcx64 - stąd osobny, oficjalny instalator
+      # FPC dla i386-win32. 32-bitowy Total Commander jest wciąż w użyciu, więc
+      # warto ją mieć, ale nie na tyle, żeby blokować wydanie.
+      - name: Free Pascal i386 (dla wtyczki 32-bit)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $url = 'https://sourceforge.net/projects/freepascal/files/Win32/3.2.2/fpc-3.2.2.i386-win32.exe/download'
+          Invoke-WebRequest -Uri $url -OutFile fpc-i386.exe -MaximumRedirection 10
+          Start-Process -FilePath .\fpc-i386.exe -ArgumentList '/SILENT','/NORESTART' -Wait
+          $ppc = Get-ChildItem -Path 'C:\FPC' -Recurse -Filter 'ppc386.exe' -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+          if ($ppc) {
+            Add-Content $env:GITHUB_ENV "PPC386=$($ppc.FullName)"
+            Write-Host "ppc386 w: $($ppc.FullName)"
+          } else {
+            Write-Host '::warning::nie znalazłem ppc386.exe - wtyczka 32-bit nie powstanie'
+          }
+
       - name: Wtyczka 32-bit (best effort)
         continue-on-error: true
         run: |
-          mkdir -p units/win32
-          fpc -Twin32 -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin \
+          if [ -z "$PPC386" ]; then
+            echo "::warning::brak kompilatora i386 - pomijam wtyczkę 32-bit"
+            exit 0
+          fi
+          mkdir -p bin units/win32
+          "$PPC386" -Twin32 -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin \
               -FUunits/win32 -FEbin -oAtrWcx.wcx src/plugin/AtrWcx.lpr
           cp bin/AtrWcx.wcx out/
+
+      # continue-on-error sprawia, że krok, który padł, raportuje się jako
+      # sukces - bez tej kontroli log twierdziłby, że wszystko się udało.
+      - name: Podsumowanie wtyczki 32-bit
+        run: |
+          if [ -f out/AtrWcx.wcx ]; then
+            echo "wtyczka 32-bit: zbudowana"
+          else
+            echo "::warning::wtyczka 32-bit NIE powstała - wydanie obsłuży tylko 64-bitowy TC"
+          fi
 
       # Ta sama kontrola co na Uniksach: czy menedżer plików w ogóle znajdzie
       # funkcje w zbudowanej bibliotece.
