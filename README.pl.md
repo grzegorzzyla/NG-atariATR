@@ -23,8 +23,8 @@ Do każdego [wydania](../../releases) dołączone są gotowe binarki:
 | `AtrWcx-X.Y-linux-x86_64.wcx` | wtyczka do Double Commandera, Linux |
 
 Wydania buduje GitHub Actions osobno na każdej platformie, więc binarki dla Maca
-z Intelem, Linuksa i 32-bitowego Windows powstają natywnie. Jeśli czegoś w wydaniu
-brakuje, znaczy że się tam nie zbudowało — patrz [Budowanie](#budowanie).
+z Intelem i Linuksa powstają natywnie. 32-bitowej `.wcx` w wydaniach nie ma —
+patrz [Budowanie](#budowanie).
 
 macOS nie uruchamia niepodpisanych plików z internetu, więc raz trzeba zdjąć
 kwarantannę:
@@ -217,8 +217,10 @@ Flagi `-XR`/`-Fl` są na macOS konieczne, bo `make` woła kompilator z `-n`,
 co pomija `fpc.cfg`, a razem z nim ścieżki do SDK.
 
 Wersji 32-bitowej **nie da się cross-kompilować na Macu z ARM**: FPC odmawia
-budowania na i386 z platformy bez 80-bitowego typu zmiennoprzecinkowego. Trzeba
-ją zbudować na Windows albo na maszynie x86.
+budowania na i386 z platformy bez 80-bitowego typu zmiennoprzecinkowego. Nie buduje
+jej też CI — Free Pascal na runnerze Windows celuje wyłącznie w x86_64. Jeśli jej
+potrzebujesz, zbuduj ją na Windows z **32-bitową** instalacją FPC albo Lazarusa:
+`build/build-wcx.sh win32`.
 
 ### Testy
 

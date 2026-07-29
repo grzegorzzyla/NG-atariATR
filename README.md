@@ -21,9 +21,9 @@ Ready-made binaries are attached to every [release](../../releases):
 | `AtrWcx-X.Y-macos-arm64.wcx` | Double Commander plugin, Apple Silicon |
 | `AtrWcx-X.Y-linux-x86_64.wcx` | Double Commander plugin, Linux |
 
-Releases are built per platform by GitHub Actions, so Intel Mac, Linux and
-32-bit Windows artifacts come from native builds. Anything missing from a release
-simply did not build there — see [Building](#building) to make it yourself.
+Releases are built per platform by GitHub Actions, so the Intel Mac and Linux
+artifacts come from native builds. A 32-bit `.wcx` is not among them — see
+[Building](#building).
 
 macOS refuses to run unsigned downloads; clear the quarantine flag once:
 
@@ -211,8 +211,10 @@ The `-XR`/`-Fl` flags are required on macOS because `make` invokes the compiler
 with `-n`, which skips `fpc.cfg` and with it the SDK paths.
 
 A 32-bit `.wcx` **cannot be cross-compiled on an ARM Mac**: FPC refuses to target
-i386 from a host without an 80-bit extended floating point type. Build it on
-Windows or on an x86 machine.
+i386 from a host without an 80-bit extended floating point type. It is also not
+built by CI — the Windows runner's Free Pascal only targets x86_64. If you need it,
+build it on Windows with a **32-bit** FPC or Lazarus installation:
+`build/build-wcx.sh win32`.
 
 ### Tests
 
