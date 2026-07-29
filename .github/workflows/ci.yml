@@ -1,0 +1,52 @@
+# Sprawdzenie każdej zmiany: budowanie i testy na Linuksie i macOS.
+#
+# Testy 2 i 4 skanują katalog z prawdziwymi obrazami ATR, którego w CI nie ma -
+# dostają pusty katalog i po prostu nie mają czego raportować. Zostaje to,
+# co nie wymaga zewnętrznych plików: tworzenie obrazów, pełny cykl życia obu
+# systemów plików i kontrola, czy wtyczka jest odnajdywalna dynamicznie.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free Pascal
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update && sudo apt-get install -y fpc
+          else
+            brew install fpc
+          fi
+
+      - name: Budowanie
+        run: |
+          ./build/build.sh
+          ./build/build-wcx-native.sh
+
+      - name: Wtyczka odnajdywalna dynamicznie
+        run: ./bin/wcx-loadcheck bin/AtrWcx.wcx
+
+      - name: Testy
+        run: ./tests/run-tests.sh "$(mktemp -d)"
+
+      - name: Obrazy referencyjne i pełne testy wtyczki
+        # Wymaga pobrania obrazów DOS-ów z AtariWiki - jeśli serwis nie
+        # odpowiada, nie przewracamy z tego powodu całego CI.
+        continue-on-error: true
+        run: |
+          ./tools/fetch-dos-images.sh
+          ./tests/make-boot-images.sh
+          ./tests/run-tests.sh "$(mktemp -d)"

@@ -19,9 +19,11 @@ Ready-made binaries are attached to every [release](../../releases):
 | `atrtool-X.Y-macos-arm64` | command line tool, Apple Silicon |
 | `AtrWcx-X.Y.zip` | Total Commander plugin (64-bit) — drag onto TC to install |
 | `AtrWcx-X.Y-macos-arm64.wcx` | Double Commander plugin, Apple Silicon |
+| `AtrWcx-X.Y-linux-x86_64.wcx` | Double Commander plugin, Linux |
 
-On an Intel Mac, on Linux, or for a 32-bit Total Commander, build from source —
-it is two commands, see [Building](#building).
+Releases are built per platform by GitHub Actions, so Intel Mac, Linux and
+32-bit Windows artifacts come from native builds. Anything missing from a release
+simply did not build there — see [Building](#building) to make it yourself.
 
 macOS refuses to run unsigned downloads; clear the quarantine flag once:
 
@@ -296,6 +298,7 @@ src/cli/atrtool.dpr       command line tool
 src/plugin/               Total Commander WCX plugin
 docs/FORMATS.md           format notes gathered from specs and measurements (Polish)
 build/                    build scripts, including make-release.sh
+.github/workflows/        CI and per-platform release builds
 tests/                    test suite, WCX harness and dynamic load check
 tools/fetch-dos-images.sh downloads reference DOS images from AtariWiki
 ```

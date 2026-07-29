@@ -20,9 +20,11 @@ Do każdego [wydania](../../releases) dołączone są gotowe binarki:
 | `atrtool-X.Y-macos-arm64` | narzędzie konsolowe, Apple Silicon |
 | `AtrWcx-X.Y.zip` | wtyczka do Total Commandera (64-bit) — przeciągnij na TC |
 | `AtrWcx-X.Y-macos-arm64.wcx` | wtyczka do Double Commandera, Apple Silicon |
+| `AtrWcx-X.Y-linux-x86_64.wcx` | wtyczka do Double Commandera, Linux |
 
-Na Macu z Intelem, na Linuksie albo dla 32-bitowego Total Commandera zbuduj ze
-źródeł — to dwie komendy, patrz [Budowanie](#budowanie).
+Wydania buduje GitHub Actions osobno na każdej platformie, więc binarki dla Maca
+z Intelem, Linuksa i 32-bitowego Windows powstają natywnie. Jeśli czegoś w wydaniu
+brakuje, znaczy że się tam nie zbudowało — patrz [Budowanie](#budowanie).
 
 macOS nie uruchamia niepodpisanych plików z internetu, więc raz trzeba zdjąć
 kwarantannę:
@@ -304,6 +306,7 @@ src/cli/atrtool.dpr       narzędzie konsolowe
 src/plugin/               wtyczka WCX do Total Commandera
 docs/FORMATS.md           notatki o formatach ze specyfikacji i pomiarów
 build/                    skrypty budowania, w tym make-release.sh
+.github/workflows/        CI i budowanie wydań na każdą platformę
 tests/                    zestaw testów, harness wtyczki i test wczytania dynamicznego
 tools/fetch-dos-images.sh pobieranie obrazów referencyjnych z AtariWiki
 ```

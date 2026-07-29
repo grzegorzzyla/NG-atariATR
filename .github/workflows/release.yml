@@ -1,0 +1,237 @@
+# Buduje wydanie na wszystkich platformach i publikuje je jako release.
+#
+# Uruchamia się po wypchnięciu taga "v*" (albo ręcznie, z podaną wersją).
+# Każda platforma buduje natywnie, dzięki czemu w wydaniu trafiają się rzeczy,
+# których nie da się zrobić cross-kompilacją z Maca na ARM: binarka dla Maca
+# z Intelem oraz 32-bitowa wtyczka .wcx.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Wersja bez prefiksu v, np. 1.1'
+        required: true
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free Pascal
+        run: sudo apt-get update && sudo apt-get install -y fpc
+
+      - name: Wersja
+        id: ver
+        run: echo "v=${GITHUB_REF_NAME#v}" >>"$GITHUB_OUTPUT"
+
+      - name: Budowanie
+        run: |
+          V="${{ inputs.version || steps.ver.outputs.v }}"
+          ./build/build.sh
+          ./build/build-wcx-native.sh
+          mkdir -p out
+          cp bin/atrtool "out/atrtool-$V-linux-x86_64"
+          cp bin/AtrWcx.wcx "out/AtrWcx-$V-linux-x86_64.wcx"
+
+      - name: Wtyczka musi być odnajdywalna dynamicznie
+        run: ./bin/wcx-loadcheck bin/AtrWcx.wcx
+
+      - name: Testy systemów plików
+        run: ./tests/run-tests.sh "$(mktemp -d)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: out/
+
+  macos-arm:
+    name: macOS arm64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free Pascal
+        run: brew install fpc
+
+      - name: Wersja
+        id: ver
+        run: echo "v=${GITHUB_REF_NAME#v}" >>"$GITHUB_OUTPUT"
+
+      - name: Budowanie
+        run: |
+          V="${{ inputs.version || steps.ver.outputs.v }}"
+          ./build/build.sh
+          ./build/build-wcx-native.sh
+          mkdir -p out
+          cp bin/atrtool "out/atrtool-$V-macos-arm64"
+          cp bin/AtrWcx.wcx "out/AtrWcx-$V-macos-arm64.wcx"
+
+      - name: Wtyczka musi być odnajdywalna dynamicznie
+        run: ./bin/wcx-loadcheck bin/AtrWcx.wcx
+
+      - name: Testy systemów plików
+        run: ./tests/run-tests.sh "$(mktemp -d)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-arm
+          path: out/
+
+  macos-intel:
+    name: macOS x86_64
+    runs-on: macos-15-intel
+    # macos-13 został wycofany, a macos-15-intel to ostatni obraz z Intelem -
+    # GitHub kończy wsparcie dla x86_64 na macOS jesienią 2027. Gdy ten runner
+    # zniknie, wydanie ma powstać bez tej binarki, a nie polec w całości.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free Pascal
+        run: brew install fpc
+
+      - name: Wersja
+        id: ver
+        run: echo "v=${GITHUB_REF_NAME#v}" >>"$GITHUB_OUTPUT"
+
+      - name: Budowanie
+        run: |
+          V="${{ inputs.version || steps.ver.outputs.v }}"
+          ./build/build.sh
+          ./build/build-wcx-native.sh
+          mkdir -p out
+          cp bin/atrtool "out/atrtool-$V-macos-x86_64"
+          cp bin/AtrWcx.wcx "out/AtrWcx-$V-macos-x86_64.wcx"
+
+      - name: Wtyczka musi być odnajdywalna dynamicznie
+        run: ./bin/wcx-loadcheck bin/AtrWcx.wcx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-intel
+          path: out/
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free Pascal (przez Lazarusa z Chocolatey)
+        shell: pwsh
+        run: |
+          choco install lazarus -y --no-progress
+          $fpc = Get-ChildItem -Path 'C:\lazarus\fpc' -Recurse -Filter 'fpc.exe' |
+                 Select-Object -First 1
+          if (-not $fpc) { throw 'Nie znalazłem fpc.exe' }
+          Add-Content $env:GITHUB_PATH $fpc.DirectoryName
+          Write-Host "fpc w: $($fpc.DirectoryName)"
+
+      - name: Wersja
+        id: ver
+        run: echo "v=${GITHUB_REF_NAME#v}" >>"$GITHUB_OUTPUT"
+
+      - name: atrtool i wtyczka 64-bit
+        run: |
+          V="${{ inputs.version || steps.ver.outputs.v }}"
+          mkdir -p out units/win64 units/win64-cli
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -FUunits/win64-cli -FEbin \
+              -oatrtool.exe src/cli/atrtool.dpr
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin -FUunits/win64 \
+              -FEbin -oAtrWcx.wcx64 src/plugin/AtrWcx.lpr
+          cp bin/atrtool.exe "out/atrtool-$V-windows-x64.exe"
+          cp bin/AtrWcx.wcx64 out/
+
+      # Wersja 32-bitowa wymaga kompilatora i386, którego instalacja Lazarusa
+      # nie musi zawierać. Jest przydatna (32-bitowy Total Commander wciąż jest
+      # w użyciu), ale nie na tyle, żeby blokować wydanie.
+      - name: Wtyczka 32-bit (best effort)
+        continue-on-error: true
+        run: |
+          mkdir -p units/win32
+          fpc -Twin32 -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin \
+              -FUunits/win32 -FEbin -oAtrWcx.wcx src/plugin/AtrWcx.lpr
+          cp bin/AtrWcx.wcx out/
+
+      # Ta sama kontrola co na Uniksach: czy menedżer plików w ogóle znajdzie
+      # funkcje w zbudowanej bibliotece.
+      - name: Wtyczka musi być odnajdywalna dynamicznie
+        run: |
+          mkdir -p units/win64-check
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/plugin -FUunits/win64-check -FEbin \
+              -owcx-loadcheck.exe tests/wcx-loadcheck.lpr
+          ./bin/wcx-loadcheck.exe bin/AtrWcx.wcx64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: out/
+
+  release:
+    name: Publikacja wydania
+    needs: [linux, macos-arm, macos-intel, windows]
+    if: always() && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Złożenie paczki dla Total Commandera
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          mkdir -p assets pkg
+          find artifacts -type f -exec cp {} assets/ \;
+
+          # Paczka instalacyjna TC: pluginst.inf plus wtyczka. Zgodnie z
+          # konwencją "file=" wskazuje wersję 32-bitową, a 64-bitowy TC sam
+          # wybiera .wcx64 z tego samego archiwum - o ile 32-bit się zbudował.
+          cp assets/AtrWcx.wcx64 pkg/
+          if [ -f assets/AtrWcx.wcx ]; then
+            cp assets/AtrWcx.wcx pkg/
+            FILE_ENTRY="AtrWcx.wcx"
+          else
+            FILE_ENTRY="AtrWcx.wcx64"
+          fi
+          sed "s/^file=.*/file=$FILE_ENTRY/" dist/pluginst.inf >pkg/pluginst.inf
+          (cd pkg && zip -q "../assets/AtrWcx-$V.zip" *)
+          rm -f assets/AtrWcx.wcx64 assets/AtrWcx.wcx
+
+          cd assets && shasum -a 256 * >SHA256SUMS.txt
+          ls -l
+
+      - name: Wydanie
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+
+          # Ręcznie napisane notatki, jeśli są przygotowane dla tej wersji -
+          # automat z commitów jest gorszy od zdania o tym, co się zmieniło.
+          NOTES="docs/release-notes/$V.md"
+          if [ -f "$NOTES" ]; then
+            NOTES_ARGS="--notes-file $NOTES"
+          else
+            NOTES_ARGS="--generate-notes"
+          fi
+
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" assets/* --clobber
+          else
+            # shellcheck disable=SC2086
+            gh release create "$GITHUB_REF_NAME" assets/* \
+              --title "atariATR $V" --verify-tag $NOTES_ARGS
+          fi
