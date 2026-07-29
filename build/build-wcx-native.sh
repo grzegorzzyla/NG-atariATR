@@ -1,7 +1,10 @@
 #!/bin/sh
-# Buduje wtyczkę WCX jako bibliotekę natywną (macOS/Linux) razem z harnessem
-# testowym. Sama wtyczka działa docelowo jako DLL na Windows, ale logika jest
-# ta sama - dzięki natywnej wersji można ją przetestować tutaj.
+# Buduje natywną wtyczkę WCX dla Double Commandera (macOS/Linux) oraz programy
+# testowe: wcx-harness (logika wtyczki, linkowana statycznie) i wcx-loadcheck
+# (wczytanie dynamiczne tą samą drogą, którą idzie menedżer plików).
+#
+# Wynikiem jest bin/AtrWcx.wcx - Double Commander używa rozszerzenia .wcx także
+# dla bibliotek natywnych, tak jak własne wtyczki (plugins/wcx/zip/zip.wcx).
 set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -10,14 +13,9 @@ UNITS="$ROOT/units/native"
 
 mkdir -p "$OUT" "$UNITS"
 
-case "$(uname -s)" in
-    Darwin) SUFFIX=dylib ;;
-    *)      SUFFIX=so ;;
-esac
-
 fpc -Mdelphi -Sh -O2 -vewnh \
     -Fu"$ROOT/src/core" -Fu"$ROOT/src/plugin" \
-    -FU"$UNITS" -FE"$OUT" -o"AtrWcx.$SUFFIX" \
+    -FU"$UNITS" -FE"$OUT" -o"AtrWcx.wcx" \
     "$ROOT/src/plugin/AtrWcx.lpr"
 
 fpc -Mdelphi -Sh -O2 -vewnh \
@@ -25,4 +23,9 @@ fpc -Mdelphi -Sh -O2 -vewnh \
     -FU"$UNITS" -FE"$OUT" -o"wcx-harness" \
     "$ROOT/tests/wcx-harness.lpr"
 
-echo "Zbudowano: $OUT/AtrWcx.$SUFFIX oraz $OUT/wcx-harness"
+fpc -Mdelphi -Sh -O2 -vewnh \
+    -Fu"$ROOT/src/plugin" \
+    -FU"$UNITS" -FE"$OUT" -o"wcx-loadcheck" \
+    "$ROOT/tests/wcx-loadcheck.lpr"
+
+echo "Zbudowano: $OUT/AtrWcx.wcx, $OUT/wcx-harness, $OUT/wcx-loadcheck"

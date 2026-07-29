@@ -19,6 +19,7 @@ Do każdego [wydania](../../releases) dołączone są gotowe binarki:
 | `atrtool-X.Y-windows-x64.exe` | narzędzie konsolowe, Windows 64-bit |
 | `atrtool-X.Y-macos-arm64` | narzędzie konsolowe, Apple Silicon |
 | `AtrWcx-X.Y.zip` | wtyczka do Total Commandera (64-bit) — przeciągnij na TC |
+| `AtrWcx-X.Y-macos-arm64.wcx` | wtyczka do Double Commandera, Apple Silicon |
 
 Na Macu z Intelem, na Linuksie albo dla 32-bitowego Total Commandera zbuduj ze
 źródeł — to dwie komendy, patrz [Budowanie](#budowanie).
@@ -39,7 +40,8 @@ Dwie rzeczy na jednym silniku:
   obrazów ATR/XFD: formatowanie, dodawanie i usuwanie plików, podkatalogi oraz
   zrobienie z obrazu dysku bootowalnego przez przeniesienie DOS-a z obrazu
   wzorcowego.
-- **Wtyczka pakująca (WCX) do Total Commandera** — plik `.atr` otwierany jak
+- **Wtyczka pakująca (WCX)** do **Total Commandera** na Windows oraz do
+  **Double Commandera** na macOS i Linuksie — plik `.atr` otwierany jak
   archiwum: przeglądanie drzewa katalogów, kopiowanie plików w obie strony,
   usuwanie.
 
@@ -152,6 +154,31 @@ nie do okienka pakowania.
 > prostu wejdzie w ZIP-a. Zbuduj `AtrWcx.wcx` na Windows (patrz niżej), dorzuć
 > do tej samej paczki i ustaw na niego `file=`; wtedy 64-bitowy TC sam wybierze
 > `.wcx64` z tego archiwum.
+
+### Double Commander (macOS, Linux)
+
+Ta sama wtyczka działa w [Double Commanderze](https://doublecmd.github.io/), który
+korzysta z tego samego interfejsu wtyczek i — co sprawdziłem w jego źródłach —
+na każdej platformie woła warianty Unicode, konwertując swoje napisy z UTF-8 na
+UTF-16. Nie trzeba więc osobnego kodu, wystarczy natywny build:
+
+```sh
+build/build-wcx-native.sh          # -> bin/AtrWcx.wcx (biblioteka natywna)
+```
+
+Potem w Double Commanderze: *Konfiguracja → Opcje → Wtyczki → Wtyczki
+archiwizujące → Dodaj*, wskaż `AtrWcx.wcx` i przypisz rozszerzenie `atr`
+(oraz `xfd`, jeśli chcesz). Double Commander trzyma natywne wtyczki w układzie
+`plugins/wcx/<nazwa>/<nazwa>.wcx`, więc skopiowanie jej tam jest zgodne z jego
+konwencją.
+
+> **Pułapka warta zapamiętania, jeśli sam pisujesz wtyczki.** Na macOS symbole
+> wyszukiwane są przez `dlsym`, które dokleja do nazwy podkreślenie zgodnie
+> z konwencją C, a Free Pascal eksportuje `OpenArchiveW`, nie `_OpenArchiveW`.
+> Awaria jest cicha: biblioteka wczytuje się bez błędu i ani jedna funkcja nie
+> zostaje znaleziona. Ten projekt eksportuje nazwy z podkreśleniem pod
+> `{$IFDEF DARWIN}`, a pilnuje tego `tests/wcx-loadcheck`, który wczytuje
+> zbudowaną wtyczkę dokładnie tak, jak robi to menedżer plików.
 
 ## Budowanie
 
@@ -277,7 +304,7 @@ src/cli/atrtool.dpr       narzędzie konsolowe
 src/plugin/               wtyczka WCX do Total Commandera
 docs/FORMATS.md           notatki o formatach ze specyfikacji i pomiarów
 build/                    skrypty budowania, w tym make-release.sh
-tests/                    zestaw testów i harness wtyczki
+tests/                    zestaw testów, harness wtyczki i test wczytania dynamicznego
 tools/fetch-dos-images.sh pobieranie obrazów referencyjnych z AtariWiki
 ```
 

@@ -18,6 +18,7 @@ Ready-made binaries are attached to every [release](../../releases):
 | `atrtool-X.Y-windows-x64.exe` | command line tool, 64-bit Windows |
 | `atrtool-X.Y-macos-arm64` | command line tool, Apple Silicon |
 | `AtrWcx-X.Y.zip` | Total Commander plugin (64-bit) — drag onto TC to install |
+| `AtrWcx-X.Y-macos-arm64.wcx` | Double Commander plugin, Apple Silicon |
 
 On an Intel Mac, on Linux, or for a 32-bit Total Commander, build from source —
 it is two commands, see [Building](#building).
@@ -36,8 +37,9 @@ Two things share one engine:
 - **`atrtool`** — a command line tool to create, inspect and modify ATR/XFD
   images: format them, add and remove files, make subdirectories, and turn an
   image into a bootable disk by transplanting a DOS from a template image.
-- **A packer plugin (WCX) for Total Commander** — open an `.atr` file like an
-  archive: browse the directory tree, copy files in and out, delete them.
+- **A packer plugin (WCX)** for **Total Commander** on Windows and for
+  **Double Commander** on macOS and Linux — open an `.atr` file like an archive:
+  browse the directory tree, copy files in and out, delete them.
 
 The engine is plain Object Pascal with no GUI dependencies, so the same code
 compiles under Free Pascal (macOS, Linux, Windows) and Delphi.
@@ -148,6 +150,30 @@ a new image needs decisions about geometry, file system and DOS that belong in
 > opens the ZIP. Build `AtrWcx.wcx` on Windows (see below), add it to the same
 > package and point `file=` at it; a 64-bit TC then picks the `.wcx64` from the
 > same archive by itself.
+
+### Double Commander (macOS, Linux)
+
+The same plugin works in [Double Commander](https://doublecmd.github.io/), which
+implements the same plugin interface and — verified in its source — calls the
+Unicode entry points on every platform, converting its UTF-8 strings to UTF-16.
+So no separate code is needed, only a native build:
+
+```sh
+build/build-wcx-native.sh          # -> bin/AtrWcx.wcx (native shared library)
+```
+
+Then in Double Commander: *Configuration → Options → Plugins → Packer plugins →
+Add*, pick `AtrWcx.wcx` and associate the extension `atr` (and `xfd` if you want).
+Double Commander keeps native plugins under `plugins/wcx/<name>/<name>.wcx`, so
+copying it there fits its layout.
+
+> **One catch worth knowing if you write plugins yourself.** On macOS the loader
+> resolves symbols with `dlsym`, which prepends an underscore to the name per the
+> C convention, while Free Pascal exports `OpenArchiveW` rather than
+> `_OpenArchiveW`. The failure is quiet: the library loads fine and not a single
+> function is found. This project exports underscore-prefixed names under
+> `{$IFDEF DARWIN}` and `tests/wcx-loadcheck` guards it by loading the built
+> plugin exactly the way a file manager does.
 
 ## Building
 
@@ -270,7 +296,7 @@ src/cli/atrtool.dpr       command line tool
 src/plugin/               Total Commander WCX plugin
 docs/FORMATS.md           format notes gathered from specs and measurements (Polish)
 build/                    build scripts, including make-release.sh
-tests/                    test suite and the WCX harness
+tests/                    test suite, WCX harness and dynamic load check
 tools/fetch-dos-images.sh downloads reference DOS images from AtariWiki
 ```
 

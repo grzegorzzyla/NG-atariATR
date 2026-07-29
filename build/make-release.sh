@@ -41,6 +41,25 @@ cp "$ROOT/bin/atrtool" "$OUT/$HOST_NAME"
 chmod +x "$OUT/$HOST_NAME"
 echo "  + $HOST_NAME"
 
+# --- natywna wtyczka dla Double Commandera ----------------------------------
+"$ROOT/build/build-wcx-native.sh" >/dev/null 2>&1
+case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64)  WCX_NAME="AtrWcx-$VERSION-macos-arm64.wcx" ;;
+    Darwin-x86_64) WCX_NAME="AtrWcx-$VERSION-macos-x86_64.wcx" ;;
+    Linux-x86_64)  WCX_NAME="AtrWcx-$VERSION-linux-x86_64.wcx" ;;
+    *)             WCX_NAME="AtrWcx-$VERSION-$(uname -s)-$(uname -m).wcx" ;;
+esac
+if [ -f "$ROOT/bin/AtrWcx.wcx" ]; then
+    # Sprawdzamy, czy wtyczka jest odnajdywalna dynamicznie - bez tego menedżer
+    # plików wczyta bibliotekę, ale nie znajdzie w niej ani jednej funkcji.
+    if "$ROOT/bin/wcx-loadcheck" "$ROOT/bin/AtrWcx.wcx" >/dev/null 2>&1; then
+        cp "$ROOT/bin/AtrWcx.wcx" "$OUT/$WCX_NAME"
+        echo "  + $WCX_NAME (wtyczka do Double Commandera)"
+    else
+        echo "  ! natywna wtyczka nie przechodzi wcx-loadcheck - pomijam" >&2
+    fi
+fi
+
 # --- Windows: atrtool i wtyczka ---------------------------------------------
 if [ -n "$FPC_CROSS_ROOT" ]; then
     CROSS="$(find "$FPC_CROSS_ROOT" -name ppcrossx64 -type f 2>/dev/null | head -1)"

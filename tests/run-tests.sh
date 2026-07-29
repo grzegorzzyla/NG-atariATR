@@ -264,6 +264,17 @@ if [ -d "$ROOT/test-images" ] && ls "$ROOT"/test-images/*.atr >/dev/null 2>&1; t
         done
         if [ "$#" -gt 0 ] && "$ROOT/bin/wcx-harness" "$@" >"$TMP/wcx.log" 2>&1; then
             grep -c '^  OK' "$TMP/wcx.log" | sed 's/^/  sprawdzeń OK: /'
+            # Osobno: czy wtyczka daje się wczytać dynamicznie, tak jak robi to
+            # menedżer plików. Na macOS to wyłapuje brak podkreślenia w nazwach
+            # eksportowanych symboli - biblioteka wczytuje się wtedy bez błędu,
+            # ale żadna funkcja nie jest odnajdywalna.
+            if "$ROOT/bin/wcx-loadcheck" "$ROOT/bin/AtrWcx.wcx" "$1" \
+                    >"$TMP/loadcheck.log" 2>&1; then
+                echo "  wczytanie dynamiczne (jak w Double Commanderze): OK"
+            else
+                FAIL5=$((FAIL5 + 1))
+                grep -E '^  BŁĄD|WYNIK' "$TMP/loadcheck.log" | sed 's/^/  /'
+            fi
         else
             FAIL5=1
             grep -E '^  BŁĄD|Sprawdzeń' "$TMP/wcx.log" | sed 's/^/  /'
