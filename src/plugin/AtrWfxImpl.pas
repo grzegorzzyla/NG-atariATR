@@ -119,6 +119,13 @@ function WfxFileTimeToDateTime(const AValue: TWfxFileTime): TDateTime;
 
 implementation
 
+{$IFDEF WINDOWS}
+{ Tylko dla SetLastError - Total Commander rozpoznaje po kodzie błędu, czy
+  katalog jest pusty, czy nie dało się go otworzyć. }
+uses
+  Windows;
+{$ENDIF}
+
 const
   { Nazwa widoczna w liście połączeń menedżera plików. }
   RootDisplayName = 'Atari ATR';
@@ -195,6 +202,29 @@ var
     GDeleteOpRoot to katalog, w którym menedżer rozpoczął operację. }
   GDeleteOpActive: Boolean = False;
   GDeleteOpRoot: string = '';
+
+{ --- pomocnicze: rozróżnienie "pusto" od "błąd" ------------------------------ }
+
+{ FsFindFirst dla pustego katalogu zwraca nieprawidłowy uchwyt - tak samo jak
+  przy błędzie. Total Commander rozróżnia te dwa przypadki po kodzie ostatniego
+  błędu: ERROR_NO_MORE_FILES znaczy "katalog jest pusty" i panel po prostu
+  pokazuje puste okno, cokolwiek innego znaczy "nie da się otworzyć" i wejście
+  do katalogu jest odrzucane bez słowa. Double Commander jest tu pobłażliwy
+  i sam uznaje nieprawidłowy uchwyt za pusty katalog - dlatego brak tego kodu
+  było widać tylko w TC. }
+procedure ReportEmptyDirectory;
+begin
+{$IFDEF WINDOWS}
+  SetLastError(ERROR_NO_MORE_FILES);
+{$ENDIF}
+end;
+
+procedure ReportListingError;
+begin
+{$IFDEF WINDOWS}
+  SetLastError(ERROR_PATH_NOT_FOUND);
+{$ENDIF}
+end;
 
 { --- pomocnicze: log kolejności wywołań -------------------------------------- }
 
@@ -1082,7 +1112,10 @@ begin
   Result := WfxInvalidHandle;
   Parsed := ParsePath(string(WideString(Path)));
   if not Parsed.Valid then
+  begin
+    ReportListingError;
     Exit;
+  end;
 
   Enum := TWfxEnum.Create;
   try
@@ -1114,7 +1147,10 @@ begin
     else
     begin
       if not OpenImage(Parsed, Fs) then
+      begin
+        ReportListingError;
         Exit;
+      end;
       try
         Enum.Entries := Fs.ListDirectory(Parsed.AtariPath);
       finally
@@ -1122,7 +1158,9 @@ begin
       end;
       if Length(Enum.Entries) = 0 then
       begin
+        { Świeżo założony katalog jest pusty i musi dać się w niego wejść. }
         Enum.Free;
+        ReportEmptyDirectory;
         Exit;
       end;
       FillFindDataW(Enum.Entries[0], FindData);
@@ -1134,6 +1172,7 @@ begin
     on E: Exception do
     begin
       Enum.Free;
+      ReportListingError;
       Result := WfxInvalidHandle;
     end;
   end;
