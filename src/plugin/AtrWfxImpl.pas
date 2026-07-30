@@ -119,13 +119,6 @@ function WfxFileTimeToDateTime(const AValue: TWfxFileTime): TDateTime;
 
 implementation
 
-{$IFDEF WINDOWS}
-{ Tylko dla SetLastError - Total Commander rozpoznaje po kodzie błędu, czy
-  katalog jest pusty, czy nie dało się go otworzyć. }
-uses
-  Windows;
-{$ENDIF}
-
 const
   { Nazwa widoczna w liście połączeń menedżera plików. }
   RootDisplayName = 'Atari ATR';
@@ -212,17 +205,30 @@ var
   do katalogu jest odrzucane bez słowa. Double Commander jest tu pobłażliwy
   i sam uznaje nieprawidłowy uchwyt za pusty katalog - dlatego brak tego kodu
   było widać tylko w TC. }
+{$IFDEF WINDOWS}
+{ Deklaracja wprost z kernel32, bez włączania jednostki Windows. Ta jednostka
+  przesłania nazwy z SysUtils, których tu używamy - GetEnvironmentVariable,
+  FindClose - a także typ FILETIME, kolidujący z TWfxFileTime. Jedna funkcja
+  zewnętrzna jest tańsza niż kwalifikowanie kilkunastu wywołań. }
+procedure SetLastError(AErrorCode: LongWord); stdcall;
+  external 'kernel32' name 'SetLastError';
+
+const
+  ErrorPathNotFound = 3;
+  ErrorNoMoreFiles = 18;
+{$ENDIF}
+
 procedure ReportEmptyDirectory;
 begin
 {$IFDEF WINDOWS}
-  SetLastError(ERROR_NO_MORE_FILES);
+  SetLastError(ErrorNoMoreFiles);
 {$ENDIF}
 end;
 
 procedure ReportListingError;
 begin
 {$IFDEF WINDOWS}
-  SetLastError(ERROR_PATH_NOT_FOUND);
+  SetLastError(ErrorPathNotFound);
 {$ENDIF}
 end;
 
