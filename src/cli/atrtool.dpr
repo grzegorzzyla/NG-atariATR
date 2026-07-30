@@ -28,7 +28,7 @@ uses
   Atari.DosInstall;
 
 const
-  ToolVersion = '1.5';
+  ToolVersion = '1.6';
 
 var
   ExitStatus: Integer = 0;
