@@ -1143,7 +1143,7 @@ var
   Fs: TAtariFileSystem;
   Data: TBytes;
   Stream: TFileStream;
-  Parent, Name, Target: string;
+  Parent, Name, Target, Leaf: string;
   Entry: TAtariDirEntry;
   Age: TDateTime;
 begin
@@ -1205,7 +1205,15 @@ begin
         plików obrazu. }
       if not SplitPathParent(Parsed.AtariPath, Parent, Name) then
         Exit(FS_FILE_WRITEERROR);
-      Target := CombineAtariPath(Parent, Fs.MakeValidName(Name));
+      Leaf := Fs.MakeValidName(Name);
+      Target := CombineAtariPath(Parent, Leaf);
+
+      { Nazwa 8.3 jest czystą funkcją nazwy z dysku, więc powtórne skopiowanie
+        tego samego pliku trafia w ten sam plik w obrazie - pytanie o nadpisanie
+        dotyczy właściwej rzeczy. Ale po samej nazwie nie zawsze widać, z czego
+        powstała (indeks ze skrótu), więc mówimy to wprost w logu menedżera. }
+      if not SameText(Leaf, Name) then
+        LogMessage(msgtype_details, Format('nazwa: %s -> %s', [Name, Leaf]));
 
       if Fs.FindEntry(Target, Entry) and
         ((ACopyFlags and FS_COPYFLAGS_OVERWRITE) = 0) then

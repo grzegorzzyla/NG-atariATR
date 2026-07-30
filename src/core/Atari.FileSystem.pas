@@ -143,6 +143,9 @@ function MakeAtariName(const AHostName: string): string;
 function MakeAtariNameEx(const AHostName: string; AAllowUnderscore,
   AAllowDigitFirst: Boolean): string;
 function IsValidAtariNameChar(AChar: Char; AFirst: Boolean): Boolean;
+function AtariNameHash(const AText: string): LongWord;
+function AtariNameWithIndex(const ABase: string; AValue: LongWord;
+  AWidth: Integer): string;
 
 { --- pomocnicze: ścieżki --- }
 function NormalizePath(const APath: string): string;
@@ -263,12 +266,102 @@ begin
     Result := StringReplace(Result, Sources[I], Targets[I], [rfReplaceAll]);
 end;
 
+{ Skrót nazwy źródłowej - FNV-1a, 32-bit. Potrzebny, żeby nazwa 8.3 była czystą
+  funkcją nazwy z dysku: ten sam plik zawsze trafia w to samo miejsce, niezależnie
+  od kolejności kopiowania i od tego, co już leży w obrazie. Bez tego przypisanie
+  zależałoby od kolejności, a wtedy powtórne skopiowanie jednego pliku z serii
+  potrafi nadpisać sąsiada. }
+function AtariNameHash(const AText: string): LongWord;
+var
+  I: Integer;
+begin
+  Result := 2166136261;
+  for I := 1 to Length(AText) do
+  begin
+    Result := Result xor LongWord(Ord(UpCase(AText[I])));
+    Result := Result * 16777619;
+  end;
+end;
+
+{ Indeks szesnastkowy o zadanej szerokości - litery A-F są legalne w DOS 2
+  i w SDFS, a indeks tylko doklejamy, więc wymóg litery na pierwszej pozycji
+  zostaje spełniony. }
+function AtariNameIndex(AValue: LongWord; AWidth: Integer): string;
+const
+  Digits = '0123456789ABCDEF';
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to AWidth do
+  begin
+    Result := Digits[(AValue and $0F) + 1] + Result;
+    AValue := AValue shr 4;
+  end;
+end;
+
+{ Dokleja indeks do bazy nazwy, obcinając ją tak, żeby zmieścić się w ośmiu
+  znakach. }
+function AtariNameWithIndex(const ABase: string; AValue: LongWord;
+  AWidth: Integer): string;
+begin
+  Result := Copy(ABase, 1, 8 - AWidth) + AtariNameIndex(AValue, AWidth);
+end;
+
 function MakeAtariNameEx(const AHostName: string; AAllowUnderscore,
   AAllowDigitFirst: Boolean): string;
 var
-  Name, Base, Ext: string;
+  Name, Base, Ext, HostBase: string;
   DotPos: Integer;
   Ch: Char;
+
+  { Skrócenie bazy do ośmiu znaków. Zwykłe obcięcie z prawej kasuje najbardziej
+    znaczący fragment nazwy: "zmienne_01" po odfiltrowaniu podkreślenia daje
+    ZMIENNE01, a obcięcie zabiera właśnie tę cyfrę, która odróżnia pliki serii.
+    Dlatego:
+
+      - gdy nazwa kończy się cyframi, zachowujemy je (do czterech, a gdy liter
+        jest mało - więcej), a obcinamy litery: ZMIENNE01 -> ZMIENN01;
+      - gdy cyfr nie ma, obcinamy do siedmiu znaków i doklejamy indeks ze skrótu
+        nazwy źródłowej. Nazwa jest wtedy nadal czystą funkcją nazwy z dysku,
+        więc powtórne skopiowanie pliku nadpisuje jego własny plik, a nie
+        sąsiada o podobnej nazwie. }
+  function TruncateBase(const ABase: string): string;
+  var
+    Leading, Digits: string;
+    Keep, P: Integer;
+  begin
+    if Length(ABase) <= 8 then
+      Exit(ABase);
+
+    P := Length(ABase);
+    while (P > 0) and (ABase[P] >= '0') and (ABase[P] <= '9') do
+      Dec(P);
+    Leading := Copy(ABase, 1, P);
+    Digits := Copy(ABase, P + 1, MaxInt);
+
+    if Digits = '' then
+      Exit(AtariNameWithIndex(ABase, AtariNameHash(HostBase), 1));
+
+    { Cyfry dostają najwyżej cztery znaki, żeby literom została połowa nazwy.
+      Gdy liter jest mniej, wolne miejsce oddajemy cyfrom - w nazwach typu
+      "plik_1234567890" cyfry są całą treścią. Zawsze zostaje co najmniej
+      jedna litera. }
+    Keep := Length(Digits);
+    if Keep > 4 then
+      Keep := 4;
+    if Length(Leading) < 8 - Keep then
+    begin
+      Keep := Length(Digits);
+      if Keep > 8 - Length(Leading) then
+        Keep := 8 - Length(Leading);
+    end;
+    if Keep > 7 then
+      Keep := 7;
+
+    Result := Copy(Leading, 1, 8 - Keep) +
+      Copy(Digits, Length(Digits) - Keep + 1, Keep);
+  end;
 
   { Zostawia tylko znaki, które dany system plików rzeczywiście przyjmie. }
   function Filter(const AText: string): string;
@@ -304,6 +397,11 @@ begin
     Ext := '';
   end;
 
+  { Skrót liczymy z nazwy przed filtrowaniem: dwa pliki różniące się tylko
+    znakami, które filtr usuwa, to nadal dwa różne pliki i mają dostać różne
+    miejsca. }
+  HostBase := Base;
+
   Base := Filter(Base);
   Ext := Filter(Ext);
 
@@ -318,7 +416,7 @@ begin
       Base := 'X' + Base;
   end;
 
-  Base := Copy(Base, 1, 8);
+  Base := TruncateBase(Base);
   Ext := Copy(Ext, 1, 3);
 
   Result := Base;

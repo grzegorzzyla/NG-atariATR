@@ -25,7 +25,7 @@ program wcxharness;
 {$APPTYPE CONSOLE}
 
 uses
-  SysUtils, Classes, WcxHead, AtrWcxImpl;
+  SysUtils, Classes, WcxHead, AtrWcxImpl, Atari.FileSystem;
 
 const
   { Nazwy, jakie realnie przychodzą z dysku hosta i nie są nazwami 8.3. }
@@ -326,6 +326,7 @@ var
   Attr, Res: Integer;
   Data, Expected: TBytes;
   ArcName, SubPath, SrcPath, ListText: WideString;
+  EmptyDirName: string;
 begin
   WriteLn;
   WriteLn('== ', ALabel, ' (', ExtractFileName(ATemplate), ')');
@@ -481,9 +482,14 @@ begin
       'zagnieżdżony katalog odtworzony');
     Check(HasEntry(Entries, 'MOJEGRY\LEVEL1\DANE.DAT', Size, Attr),
       'plik w zagnieżdżonym katalogu');
-    Check(HasEntry(Entries, 'PUSTYKAT', Size, Attr) and
+    { Nazwa katalogu też przechodzi przez skracanie: "Pusty Katalog" nie mieści
+      się w ośmiu znakach i nie ma końcówki cyfrowej, więc dostaje indeks ze
+      skrótu. Wyliczamy go tą samą regułą, bo sprawdzamy istnienie pustego
+      katalogu, a nie konkretną wartość skrótu. }
+    EmptyDirName := MakeAtariName('Pusty Katalog');
+    Check(HasEntry(Entries, EmptyDirName, Size, Attr) and
       ((Attr and FILE_ATTRIBUTE_DIRECTORY) <> 0),
-      'pusty katalog też powstał');
+      'pusty katalog też powstał jako ' + EmptyDirName);
 
     { Usuwanie katalogu z zawartością. Menedżer plików zgłasza to jako
       "KATALOG\*.*" i oczekuje, że wtyczka poradzi sobie z tym, co w środku -

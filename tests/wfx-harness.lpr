@@ -476,6 +476,147 @@ begin
     'bez sygnału FsStatusInfo wypisanie z listy odmawia');
 end;
 
+{ Kopiowanie serii plików - sedno zgłoszenia z Double Commandera. Nazwy typu
+  zmienne_01.wav skracały się wszystkie do ZMIENNE0.WAV, więc menedżer pytał
+  o nadpisanie przy każdym kolejnym pliku. Osiemnaście plików, a nie pięć, żeby
+  przekroczyć granicę szesnastu wariantów indeksu. }
+procedure TestNameSeries(const AImage: string);
+var
+  Name, Dir, HostFile, Target: string;
+  I, Ok, Exists: Integer;
+  Res: Integer;
+  Entries: TStringList;
+  Size: Int64;
+  Attr: Integer;
+  L: TStringList;
+  Distinct: TStringList;
+
+  function HostPath(const AFileName: string): string;
+  begin
+    Result := IncludeTrailingPathDelimiter(Dir) + AFileName;
+  end;
+
+  procedure MakeHostFile(const AFileName: string);
+  var
+    F: TStringList;
+  begin
+    F := TStringList.Create;
+    try
+      F.Add('dane ' + AFileName);
+      F.SaveToFile(HostPath(AFileName));
+    finally
+      F.Free;
+    end;
+  end;
+
+begin
+  WriteLn;
+  WriteLn('== Kopiowanie serii plików: ', ExtractFileName(AImage));
+  Name := ExtractFileName(AImage);
+  Dir := IncludeTrailingPathDelimiter(ExtractFilePath(ResolveConfigPath)) +
+    'seria';
+  ForceDirectories(Dir);
+
+  L := TStringList.Create;
+  try
+    L.Add(AImage);
+    L.SaveToFile(ResolveConfigPath);
+  finally
+    L.Free;
+  end;
+
+  { Menedżer woła FsPutFile raz na plik - dokładnie tak jak przy F5 na panelu. }
+  Ok := 0;
+  Exists := 0;
+  for I := 1 to 18 do
+  begin
+    HostFile := Format('zmienne_%.2d.wav', [I]);
+    MakeHostFile(HostFile);
+    Res := FsPutFileW(PWideChar(WideString(HostPath(HostFile))),
+      PWideChar(WideString('\' + Name + '\' + HostFile)), 0);
+    if Res = FS_FILE_OK then
+      Inc(Ok)
+    else if Res = FS_FILE_EXISTS then
+      Inc(Exists);
+  end;
+  Check(Ok = 18, Format('wszystkie 18 plików serii wgrane (%d)', [Ok]));
+  Check(Exists = 0,
+    Format('ANI JEDNEGO pytania o nadpisanie (%d)', [Exists]));
+
+  Entries := TStringList.Create;
+  Distinct := TStringList.Create;
+  try
+    Distinct.Sorted := True;
+    Distinct.Duplicates := dupIgnore;
+    Check(ListDir('\' + Name, Entries), 'obraz daje się wylistować');
+    for I := 0 to Entries.Count - 1 do
+      Distinct.Add(Copy(Entries[I], 1, Pos('|', Entries[I]) - 1));
+    Check(Distinct.Count >= 18,
+      Format('w obrazie jest 18 różnych nazw (%d)', [Distinct.Count]));
+
+    { Numeracja ma się zgadzać ze źródłem - to jest cała wartość tej zmiany. }
+    Check(HasEntry(Entries, 'ZMIENN01.WAV', Size, Attr) and
+      HasEntry(Entries, 'ZMIENN02.WAV', Size, Attr) and
+      HasEntry(Entries, 'ZMIENN18.WAV', Size, Attr),
+      'numery zgodne ze źródłem: ZMIENN01, ZMIENN02, ZMIENN18');
+  finally
+    Distinct.Free;
+    Entries.Free;
+  end;
+
+  { Powtórne skopiowanie tego samego pliku musi trafić w ten sam plik w obrazie,
+    czyli spytać o nadpisanie - a nie zrobić kolejnej kopii pod nowym numerem. }
+  Res := FsPutFileW(PWideChar(WideString(HostPath('zmienne_01.wav'))),
+    PWideChar(WideString('\' + Name + '\zmienne_01.wav')), 0);
+  Check(Res = FS_FILE_EXISTS,
+    Format('powtórka tego samego pliku pyta o nadpisanie (%d)', [Res]));
+
+  { Nadpisanie po zgodzie użytkownika działa. }
+  Res := FsPutFileW(PWideChar(WideString(HostPath('zmienne_01.wav'))),
+    PWideChar(WideString('\' + Name + '\zmienne_01.wav')),
+    FS_COPYFLAGS_OVERWRITE);
+  Check(Res = FS_FILE_OK, Format('nadpisanie po zgodzie działa (%d)', [Res]));
+
+  { Para .wav/.tap o tej samej bazie ma dostać ten sam indeks - inaczej pliki,
+    które na dysku idą w parach, rozjechałyby się w obrazie. }
+  MakeHostFile('zmienne_07.tap');
+  Res := FsPutFileW(PWideChar(WideString(HostPath('zmienne_07.tap'))),
+    PWideChar(WideString('\' + Name + '\zmienne_07.tap')), 0);
+  Check(Res = FS_FILE_OK, 'plik .tap z pary wgrany');
+  Entries := TStringList.Create;
+  try
+    ListDir('\' + Name, Entries);
+    Check(HasEntry(Entries, 'ZMIENN07.TAP', Size, Attr),
+      'para trzyma się razem: ZMIENN07.WAV i ZMIENN07.TAP');
+  finally
+    Entries.Free;
+  end;
+
+  { Nazwy różniące się dopiero za ósmym znakiem, bez cyfr: indeksu nie da się
+    wziąć z nazwy, więc bierzemy go ze skrótu. Muszą wyjść różne pliki i - co
+    ważniejsze - to samo przypisanie za każdym razem. }
+  MakeHostFile('bardzo dluga nazwa pliku.dokument');
+  MakeHostFile('bardzo dluga nazwa pliku bo czemu nie.dokument');
+  Check(FsPutFileW(PWideChar(WideString(
+      HostPath('bardzo dluga nazwa pliku.dokument'))),
+    PWideChar(WideString('\' + Name +
+      '\bardzo dluga nazwa pliku.dokument')), 0) = FS_FILE_OK,
+    'pierwsza długa nazwa bez cyfr wgrana');
+  Check(FsPutFileW(PWideChar(WideString(
+      HostPath('bardzo dluga nazwa pliku bo czemu nie.dokument'))),
+    PWideChar(WideString('\' + Name +
+      '\bardzo dluga nazwa pliku bo czemu nie.dokument')), 0) = FS_FILE_OK,
+    'druga długa nazwa bez cyfr wgrana BEZ pytania (inny indeks)');
+
+  { Determinizm: ta druga nazwa skopiowana ponownie musi trafić w siebie. }
+  Res := FsPutFileW(PWideChar(WideString(
+      HostPath('bardzo dluga nazwa pliku bo czemu nie.dokument'))),
+    PWideChar(WideString('\' + Name +
+      '\bardzo dluga nazwa pliku bo czemu nie.dokument')), 0);
+  Check(Res = FS_FILE_EXISTS,
+    'powtórka długiej nazwy trafia w SWÓJ plik, nie w sąsiada');
+end;
+
 procedure RunScenario(const AImageFile: string);
 var
   Entries: TStringList;
@@ -670,6 +811,7 @@ begin
   TestImageRegistration(ExpandFileName(ParamStr(1)));
   TestManagerRecursion(ExpandFileName(ParamStr(1)));
   TestDeleteInsideImage(ExpandFileName(ParamStr(1)));
+  TestNameSeries(ExpandFileName(ParamStr(1)));
 
   WriteLn;
   WriteLn(Format('Sprawdzeń: %d, niepowodzeń: %d', [Checks, Failures]));

@@ -230,6 +230,80 @@ fi
 echo "  niepowodzenia: $FAIL3B"
 echo
 
+# --- 3c. Nazwy 8.3: skracanie i determinizm ----------------------------------
+echo "== Test 3c: skracanie nazw =="
+FAIL3C=0
+checkname() {
+    # $1 obraz, $2 nazwa z dysku, $3 oczekiwana nazwa w obrazie
+    printf 'dane' >"$TMP/nm-src"
+    cp "$TMP/nm-src" "$TMP/$2"
+    "$TOOL" add "$1" "$TMP/$2" >/dev/null 2>&1
+    if "$TOOL" list "$1" | grep -q "[^A-Z0-9_]$3\( \|$\)"; then
+        printf '  OK   %s -> %s\n' "$2" "$3"
+    else
+        printf '  BŁĄD %s -> %s (nie ma takiej nazwy w obrazie)\n' "$2" "$3"
+        FAIL3C=$((FAIL3C + 1))
+    fi
+}
+
+MIMG="$TMP/names-mydos.atr"
+SIMG="$TMP/names-sparta.atr"
+"$TOOL" create "$MIMG" 8m >/dev/null && "$TOOL" format "$MIMG" mydos >/dev/null
+"$TOOL" create "$SIMG" 8m >/dev/null && "$TOOL" format "$SIMG" sparta TEST >/dev/null
+
+# Sedno zmiany: końcówka cyfrowa przeżywa skracanie, bo to ona odróżnia pliki
+# serii. Wcześniej wszystkie trzy dawały ZMIENNE0.WAV.
+checkname "$MIMG" "zmienne_01.wav" "ZMIENN01.WAV"
+checkname "$MIMG" "zmienne_02.wav" "ZMIENN02.WAV"
+checkname "$MIMG" "zmienne_18.wav" "ZMIENN18.WAV"
+# Para plików o tej samej bazie dostaje ten sam numer.
+checkname "$MIMG" "zmienne_07.tap" "ZMIENN07.TAP"
+# Długi ciąg cyfr: litery ustępują, zachowujemy końcowe cyfry.
+checkname "$MIMG" "file_1234567890.wav" "FILE7890.WAV"
+checkname "$MIMG" "1234567890.dat" "X4567890.DAT"
+# Tabelka nazw z README - te muszą zostać bez zmian.
+checkname "$MIMG" "my-file v2.txt" "MYFILEV2.TXT"
+checkname "$MIMG" "2ndfile.dat" "X2NDFILE.DAT"
+checkname "$MIMG" "moj_plik-2.dat" "MOJPLIK2.DAT"
+checkname "$MIMG" "ŻÓŁW.TXT" "ZOLW.TXT"
+# SpartaDOS ma luźniejsze reguły: podkreślenie i cyfra na starcie przechodzą.
+checkname "$SIMG" "moj_plik-2.dat" "MOJ_PLI2.DAT"
+checkname "$SIMG" "2ndfile.dat" "2NDFILE.DAT"
+checkname "$SIMG" "1234567890.dat" "4567890.DAT"
+checkname "$SIMG" "zmienne_01.wav" "ZMIENN01.WAV"
+
+# Nazwy bez cyfr, różniące się dopiero za ósmym znakiem: indeks bierzemy ze
+# skrótu nazwy źródłowej, więc muszą wyjść dwie różne nazwy.
+DIMG="$TMP/names-det.atr"
+"$TOOL" create "$DIMG" 8m >/dev/null && "$TOOL" format "$DIMG" mydos >/dev/null
+printf 'dane' >"$TMP/bardzo dluga nazwa pliku.dokument"
+printf 'dane' >"$TMP/bardzo dluga nazwa pliku bo czemu nie.dokument"
+N1=$("$TOOL" add "$DIMG" "$TMP/bardzo dluga nazwa pliku.dokument" \
+     | sed -n 's/.*-> \([A-Z0-9_.]*\).*/\1/p')
+N2=$("$TOOL" add "$DIMG" "$TMP/bardzo dluga nazwa pliku bo czemu nie.dokument" \
+     | sed -n 's/.*-> \([A-Z0-9_.]*\).*/\1/p')
+if [ -n "$N1" ] && [ -n "$N2" ] && [ "$N1" != "$N2" ]; then
+    printf '  OK   dwie długie nazwy bez cyfr rozdzielone (%s, %s)\n' "$N1" "$N2"
+else
+    printf '  BŁĄD długie nazwy bez cyfr: %s / %s\n' "$N1" "$N2"
+    FAIL3C=$((FAIL3C + 1))
+fi
+
+# Determinizm: ta sama nazwa z dysku w innym obrazie musi dać tę samą nazwę 8.3.
+# Bez tego powtórne skopiowanie jednego pliku z serii mogłoby nadpisać sąsiada.
+EIMG="$TMP/names-det2.atr"
+"$TOOL" create "$EIMG" 8m >/dev/null && "$TOOL" format "$EIMG" mydos >/dev/null
+N3=$("$TOOL" add "$EIMG" "$TMP/bardzo dluga nazwa pliku bo czemu nie.dokument" \
+     | sed -n 's/.*-> \([A-Z0-9_.]*\).*/\1/p')
+if [ "$N2" = "$N3" ]; then
+    printf '  OK   przypisanie nie zależy od obrazu ani kolejności (%s)\n' "$N3"
+else
+    printf '  BŁĄD determinizm: %s vs %s\n' "$N2" "$N3"
+    FAIL3C=$((FAIL3C + 1))
+fi
+echo "  niepowodzenia: $FAIL3C"
+echo
+
 # --- 4. Odczyt systemów plików w całym korpusie ------------------------------
 # Szukamy wyjątków i awarii, nie tego, że każdy obraz ma system plików -
 # obrazy nieplikowe (własny loader w bootsektorach) są normalne i oczekiwane.
@@ -329,7 +403,8 @@ echo "  niepowodzenia: $FAIL6"
 echo
 
 if [ "$FAIL1" -gt 0 ] || [ "$DIFF" -gt 0 ] || [ "$FAIL3" -gt 0 ] || \
-   [ "$FAIL3B" -gt 0 ] || [ "$FAIL5" -gt 0 ] || [ "$FAIL6" -gt 0 ]; then
+   [ "$FAIL3B" -gt 0 ] || [ "$FAIL3C" -gt 0 ] || [ "$FAIL5" -gt 0 ] || \
+   [ "$FAIL6" -gt 0 ]; then
     echo "WYNIK: NIEPOWODZENIE"
     exit 1
 fi
