@@ -221,6 +221,35 @@ C:\Atari\gry\labyrinth.atr
 
 Zmienna `ATRWFX_CONFIG` pozwala trzymać tę listę gdzie indziej.
 
+Ścieżek nie musisz wpisywać ręcznie. **Skopiuj obraz `.atr` na korzeń wtyczki
+klawiszem `F5`** i jego ścieżka dopisze się do listy — plik zostaje na swoim
+miejscu, zapisujemy sam odnośnik, więc nic się nie duplikuje. Powtórzenie nic nie
+zmienia, a to, co nie jest obrazem dyskietki, zostaje odrzucone. `F6`
+(przenoszenie) też odmawia: nic nie skopiowaliśmy, więc „przeniesienie" mogłoby
+znaczyć tylko usunięcie Twojego obrazu.
+
+**`F8` na obrazie w korzeniu wypisuje go z listy**, nie ruszając ani pliku, ani
+jego zawartości. Wymaga to ostrożności, bo menedżer plików nie ma w API
+rekurencyjnego usuwania: przed usunięciem czegoś, co wygląda na katalog, sam
+kasuje zawartość, plik po pliku. Bez zabezpieczenia ten gest czyści obraz
+dyskietki do zera, razem z DOS-em — zmierzone w Double Commanderze. Dlatego
+wtyczka słucha `FsStatusInfo`, które podaje katalog rozpoczęcia operacji:
+
+- usuwanie zaczęte na liście obrazów, cel wewnątrz obrazu → odmowa, a końcowe
+  `FsRemoveDir` wypisuje zamiast tego wpis z listy;
+- usuwanie zaczęte wewnątrz obrazu → przepuszczone, więc usuwanie plików
+  i niepustych katalogów z dyskietki działa jak dotąd.
+
+Jeśli menedżer plików tego kontekstu nie zgłasza, nic się nie włącza: kasowanie
+działa jak zawsze, a wypisanie wpisu odmawia komunikatem wskazującym `F4`. Wygoda
+pojawia się tylko tam, gdzie zabezpieczenie faktycznie chroni.
+
+Obraz pokazywany przez wpis **katalogowy** nie ma własnej linii, więc `F8` na nim
+odmawia, zamiast usuwać ten wpis — obsługuje on także inne obrazy.
+
+Utwórz plik `AtrWfx.log` obok listy, a wtyczka będzie dopisywać kolejność
+wywołań, które dostaje; przydaje się do sprawdzenia, co robi konkretny menedżer.
+
 Katalogi przenosi sam menedżer plików (tworzy, przenosi zawartość, usuwa), więc
 przeniesienie całego katalogu jednym wywołaniem zgłasza „nieobsługiwane" —
 efekt jest ten sam.

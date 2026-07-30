@@ -219,6 +219,34 @@ C:\Atari\games\labyrinth.atr
 `ATRWFX_CONFIG` overrides the location of that list if you prefer to keep it
 elsewhere.
 
+You do not have to type paths by hand. **Copy an `.atr` onto the plugin root with
+`F5`** and its path is appended to the list — the file stays where it is, only a
+reference is recorded, so nothing is duplicated. Repeating it changes nothing, and
+anything that is not a disk image is refused. `F6` (move) is refused too: nothing
+was copied, so "moving" could only mean deleting your image.
+
+**`F8` on an image in the root removes it from the list** and leaves both the file
+and its contents alone. This needs care, because a file manager has no recursive
+delete in the API: before removing something that looks like a directory, it
+deletes the contents itself, file by file. Left unguarded, that gesture empties
+the disk image, DOS included — measured in Double Commander. The plugin therefore
+watches `FsStatusInfo`, which reports the directory an operation started in:
+
+- delete started in the image list, target inside an image → refused, and the
+  closing `FsRemoveDir` removes the list entry instead;
+- delete started inside an image → passed through, so deleting files and
+  non-empty directories from a disk works as before.
+
+If a file manager does not report that context, nothing switches on: deletion
+behaves as it always did and removing an entry is refused with a message pointing
+at `F4`. The convenience only appears where the guard actually protects you.
+
+An image shown by a *directory* entry has no line of its own, so `F8` refuses it
+rather than removing the directory entry — that entry serves other images too.
+
+Set `AtrWfx.log` next to the list file and the plugin appends the call sequence it
+receives; useful for checking what a particular file manager does.
+
 Directories are moved by the file manager itself (create, move contents, remove),
 so moving a whole directory in one call reports "not supported" — the end result
 is the same.

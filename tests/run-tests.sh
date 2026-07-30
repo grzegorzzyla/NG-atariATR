@@ -259,10 +259,12 @@ if [ -d "$ROOT/test-images" ] && ls "$ROOT"/test-images/*.atr >/dev/null 2>&1; t
     "$ROOT/build/build-wcx-native.sh" >/dev/null 2>&1 || FAIL5=1
     if [ "$FAIL5" = "0" ]; then
         # Bierzemy obrazy, które faktycznie powstały - zestaw MyDOS wymaga
-        # wzorca DOS-a, którego nie ma w świeżym klonie.
-        set -- 
+        # wzorca DOS-a, którego nie ma w świeżym klonie. Pracujemy na kopiach
+        # w $TMP: harness modyfikuje obrazy, a fikstury muszą zostać nietknięte,
+        # inaczej przerwany przebieg psuje następny.
+        set --
         for IMG in "$ROOT"/test-images/*16m*.atr; do
-            [ -f "$IMG" ] && set -- "$@" "$IMG"
+            [ -f "$IMG" ] && cp "$IMG" "$TMP/" && set -- "$@" "$TMP/$(basename "$IMG")"
         done
 
         # Obraz bez systemu plików: świeżo utworzony i niesformatowany. Wtyczka
