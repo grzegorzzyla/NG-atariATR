@@ -235,8 +235,12 @@ kasuje zawartość, plik po pliku. Bez zabezpieczenia ten gest czyści obraz
 dyskietki do zera, razem z DOS-em — zmierzone w Double Commanderze. Dlatego
 wtyczka słucha `FsStatusInfo`, które podaje katalog rozpoczęcia operacji:
 
-- usuwanie zaczęte na liście obrazów, cel wewnątrz obrazu → odmowa, a końcowe
-  `FsRemoveDir` wypisuje zamiast tego wpis z listy;
+- usuwanie zaczęte na liście obrazów, cel wewnątrz obrazu → pominięcie bez
+  ruszania czegokolwiek, a końcowe `FsRemoveDir` wypisuje zamiast tego wpis
+  z listy. Pominięcie zgłaszamy jako sukces świadomie: obraz chwilę później
+  znika z panelu, więc nic nie pokaże stanu, który by temu przeczył, a zgłaszanie
+  niepowodzenia dawało okno błędu na każdy plik osobno — przy obrazie
+  z kilkunastoma plikami gest zamieniał się w klikanie „pomiń wszystkie";
 - usuwanie zaczęte wewnątrz obrazu → przepuszczone, więc usuwanie plików
   i niepustych katalogów z dyskietki działa jak dotąd.
 

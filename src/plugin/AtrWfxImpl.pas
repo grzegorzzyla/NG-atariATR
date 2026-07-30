@@ -330,6 +330,56 @@ begin
 end;
 
 { Lista obrazów: nazwa widoczna w panelu -> plik na dysku. }
+{ Czy linia listy wskazuje dokładnie ten plik obrazu. Porównujemy też postać
+  rozwiniętą, bo wpis bywa relatywny - ale tylko po to, żeby trafić w więcej
+  przypadków; brak trafienia zawsze kończy się odmową, nigdy zgadywaniem. }
+function LinePointsAtImage(const ALine, AImageFile: string): Boolean;
+begin
+  Result := False;
+  { Wpis katalogowy nie jest kandydatem, choćby wyglądał podobnie. }
+  if DirectoryExists(ALine) then
+    Exit;
+  if not IsImageExtension(ALine) then
+    Exit;
+  Result := SameText(ALine, AImageFile) or
+    SameText(ExpandFileName(ALine), ExpandFileName(AImageFile));
+end;
+
+{ Czy obraz ma w liście własną linię, czyli czy da się go z niej wypisać.
+  Rozstrzyga, jak zachować się wobec sprzątania menedżera: przy własnym wpisie
+  potwierdzamy kasowania (nie ruszając plików), bo obraz zaraz zniknie z panelu;
+  bez własnego wpisu odmawiamy, bo nic się nie zmieni i użytkownik ma prawo to
+  zobaczyć. }
+function ImageHasOwnEntry(const AImageFile: string): Boolean;
+var
+  Config: TStringList;
+  I: Integer;
+  Line: string;
+begin
+  Result := False;
+  if not FileExists(ResolveConfigPath) then
+    Exit;
+  Config := TStringList.Create;
+  try
+    try
+      Config.LoadFromFile(ResolveConfigPath);
+      for I := 0 to Config.Count - 1 do
+      begin
+        Line := Trim(Config[I]);
+        if (Line = '') or (Line[1] = '#') then
+          Continue;
+        if LinePointsAtImage(Line, AImageFile) then
+          Exit(True);
+      end;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    Config.Free;
+  end;
+end;
+
 { Wypisuje obraz z listy - ale WYŁĄCZNIE wtedy, gdy ma w niej własną linię
   prowadzącą wprost do pliku. Wpis katalogowy obsługuje wiele obrazów naraz,
   więc jego usunięcie zabrałoby z panelu także wszystkie pozostałe; taki wpis
@@ -345,21 +395,6 @@ var
   Line: string;
   Hit: Boolean;
 
-  { Czy linia wskazuje dokładnie ten plik. Porównujemy też postać rozwiniętą,
-    bo wpis bywa relatywny - ale tylko po to, żeby trafić w więcej przypadków;
-    brak trafienia zawsze kończy się odmową, nigdy zgadywaniem. }
-  function PointsAtImage(const ALine: string): Boolean;
-  begin
-    Result := False;
-    { Wpis katalogowy nie jest kandydatem, choćby wyglądał podobnie. }
-    if DirectoryExists(ALine) then
-      Exit;
-    if not IsImageExtension(ALine) then
-      Exit;
-    Result := SameText(ALine, AImageFile) or
-      SameText(ExpandFileName(ALine), ExpandFileName(AImageFile));
-  end;
-
 begin
   Result := rrFromDirectory;
   if not FileExists(ResolveConfigPath) then
@@ -374,7 +409,7 @@ begin
         Line := Trim(Config[I]);
         if (Line = '') or (Line[1] = '#') then
           Continue;
-        if PointsAtImage(Line) then
+        if LinePointsAtImage(Line, AImageFile) then
         begin
           Config.Delete(I);
           Hit := True;
@@ -1357,10 +1392,21 @@ begin
     i przechodzi tędy bez przeszkód. }
   if DeletingFromImageList then
   begin
-    Trace('  ODMOWA: sprzątanie przed usunięciem obrazu z listy');
-    LogMessage(msgtype_details,
-      'Pominięto kasowanie zawartości obrazu - usuwany jest wpis z listy, ' +
-      'nie zawartość dyskietki');
+    { Pliku nie ruszamy w żadnym wariancie. Różni się tylko odpowiedź:
+
+      - obraz ma własny wpis -> potwierdzamy. Menedżer po tych kasowaniach
+        zawoła FsRemoveDir, my wypiszemy obraz z listy i zniknie on z panelu,
+        więc nikt nie zobaczy stanu, który by tej odpowiedzi przeczył. Odmowa
+        dawała tu okno błędu na każdy plik osobno - przy kilkunastu plikach
+        gest zamieniał się w klikanie "pomiń wszystkie";
+      - obraz pochodzi z wpisu katalogowego -> odmawiamy, bo końcowe
+        FsRemoveDir też odmówi i nic się nie zmieni. Wtedy komunikat jest
+        uczciwą informacją, a nie hałasem. }
+    Result := ImageHasOwnEntry(Parsed.ImageFile);
+    if Result then
+      Trace('  pominięte (obraz idzie do wypisania z listy): ' + Parsed.AtariPath)
+    else
+      Trace('  ODMOWA: obraz bez własnego wpisu, nic się nie zmieni');
     Exit;
   end;
   if not OpenImage(Parsed, Fs) then
@@ -1444,10 +1490,26 @@ begin
     Exit;
   end;
 
-  { Zwykły katalog wewnątrz obrazu. Nie usuwamy rekurencyjnie - menedżer sam
-    kasuje zawartość, co użytkownik potwierdził w DC. }
   if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
     Exit;
+
+  { Podkatalog wewnątrz obrazu, ale w trakcie usuwania rozpoczętego na liście:
+    menedżer schodzi w głąb drzewa, więc trafia i tutaj. Tak samo jak przy
+    plikach - nie ruszamy niczego, a odpowiadamy tak, żeby nie mnożyć okien
+    błędu, gdy obraz i tak zniknie z listy. }
+  if DeletingFromImageList then
+  begin
+    Result := ImageHasOwnEntry(Parsed.ImageFile);
+    if Result then
+      Trace('  pominięty podkatalog (obraz idzie do wypisania): ' +
+        Parsed.AtariPath)
+    else
+      Trace('  ODMOWA podkatalogu: obraz bez własnego wpisu');
+    Exit;
+  end;
+
+  { Zwykły katalog wewnątrz obrazu. Nie usuwamy rekurencyjnie - menedżer sam
+    kasuje zawartość, co użytkownik potwierdził w DC. }
   if not OpenImage(Parsed, Fs) then
     Exit;
   try

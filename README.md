@@ -232,8 +232,12 @@ deletes the contents itself, file by file. Left unguarded, that gesture empties
 the disk image, DOS included — measured in Double Commander. The plugin therefore
 watches `FsStatusInfo`, which reports the directory an operation started in:
 
-- delete started in the image list, target inside an image → refused, and the
-  closing `FsRemoveDir` removes the list entry instead;
+- delete started in the image list, target inside an image → skipped without
+  touching anything, and the closing `FsRemoveDir` removes the list entry
+  instead. The skip is reported as success on purpose: the image disappears from
+  the panel a moment later, so nothing can show a state that contradicts it, and
+  reporting failure meant one error dialog per file — on an image with a dozen
+  files the gesture turned into clicking "skip all";
 - delete started inside an image → passed through, so deleting files and
   non-empty directories from a disk works as before.
 

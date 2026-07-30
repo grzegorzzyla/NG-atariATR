@@ -111,6 +111,12 @@ jobs:
               -FUunits/win64-harness -FEbin -owfx-harness.exe tests/wfx-harness.lpr
           ./bin/atrtool.exe create test-images/mydos-win.atr 16m
           ./bin/atrtool.exe format test-images/mydos-win.atr mydos
+          # Harness potrzebuje obrazu z zawartością: sprawdza między innymi, czy
+          # sprzątanie menedżera przed usunięciem obrazu z listy jej nie rusza.
+          echo 'readme' >readme.txt
+          ./bin/atrtool.exe add test-images/mydos-win.atr readme.txt README.TXT
+          ./bin/atrtool.exe mkdir test-images/mydos-win.atr TESTDIR
+          ./bin/atrtool.exe add test-images/mydos-win.atr readme.txt TESTDIR/INSIDE.TXT
           ATRWFX_CONFIG="$PWD/wfx-images.txt" ./bin/wfx-harness.exe \
               test-images/mydos-win.atr
 

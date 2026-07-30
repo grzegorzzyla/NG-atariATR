@@ -290,8 +290,16 @@ begin
     Entries.Free;
   end;
 
+  { Obraz bez własnego wpisu: tu odmowa jest na miejscu, bo nic się nie zmieni.
+    Dotyczy to także kasowań w środku - użytkownik ma prawo zobaczyć, że
+    operacja się nie udała. }
+  FsStatusInfoW(PWideChar(WideString('\')), FS_STATUS_START,
+    FS_STATUS_OP_DELETE);
+  Check(not FsDeleteFileW(PWideChar(WideString('\pierwszy.atr\DOS.SYS'))),
+    'kasowanie w obrazie bez własnego wpisu ODMAWIA (nic się nie zmieni)');
   Check(not FsRemoveDirW(PWideChar(WideString('\pierwszy.atr'))),
     'F8 na obrazie z wpisu katalogowego też odmawia');
+  FsStatusInfoW(PWideChar(WideString('\')), FS_STATUS_END, FS_STATUS_OP_DELETE);
   Check(ConfigHasLine(DirEntry),
     'wpis katalogowy nadal w liście - cała ścieżka ocalała');
   Check(CountRealEntries = 1, 'lista ma nadal dokładnie 1 wpis');
@@ -323,7 +331,8 @@ end;
 procedure TestManagerRecursion(const AImage: string);
 var
   Before, After: TStringList;
-  I, Refused: Integer;
+  I, Confirmed: Integer;
+  HasSubdir: Boolean;
   Name, Path: string;
   Removed: Boolean;
 
@@ -371,20 +380,32 @@ begin
     Check(ListDir('\' + Name, Before), 'wnętrze obrazu daje się wylistować');
     Check(Before.Count > 0, Format('obraz ma zawartość do ochrony (%d pozycji)',
       [Before.Count]));
+    HasSubdir := False;
+    for I := 0 to Before.Count - 1 do
+      if Pos('TESTDIR|', Before[I]) = 1 then
+        HasSubdir := True;
 
     { Menedżer zgłasza: usuwam, operacja zaczyna się w korzeniu wtyczki. }
     FsStatusInfoW(PWideChar(WideString('\')), FS_STATUS_START,
       FS_STATUS_OP_DELETE);
 
-    Refused := 0;
+    { Kasowania mają być POTWIERDZONE, choć nic nie ruszają: obraz ma własny
+      wpis, więc zaraz zniknie z panelu. Odmowa dawała okno błędu na każdy plik
+      osobno - użytkownik zgłosił to z DC jako "klikanie pomiń wszystkie". }
+    Confirmed := 0;
     for I := 0 to Before.Count - 1 do
     begin
       Path := '\' + Name + '\' + Copy(Before[I], 1, Pos('|', Before[I]) - 1);
-      if not FsDeleteFileW(PWideChar(WideString(Path))) then
-        Inc(Refused);
+      if FsDeleteFileW(PWideChar(WideString(Path))) then
+        Inc(Confirmed);
     end;
-    Check(Refused = Before.Count,
-      Format('wszystkie kasowania odmówione (%d z %d)', [Refused, Before.Count]));
+    Check(Confirmed = Before.Count,
+      Format('kasowania potwierdzone bez ruszania plików (%d z %d)',
+        [Confirmed, Before.Count]));
+
+    { Menedżer schodzi też w podkatalogi - one nie mogą sypać okienkami. }
+    Check(FsRemoveDirW(PWideChar(WideString('\' + Name + '\TESTDIR'))) or
+      not HasSubdir, 'podkatalog w obrazie też pominięty bez błędu');
 
     Removed := FsRemoveDirW(PWideChar(WideString('\' + Name)));
     Check(Removed, 'FsRemoveDir wypisuje obraz z listy');
