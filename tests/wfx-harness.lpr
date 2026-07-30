@@ -617,6 +617,56 @@ begin
     'powtórka długiej nazwy trafia w SWÓJ plik, nie w sąsiada');
 end;
 
+{ Wydajność: menedżer pyta o każdą komórkę kolumn osobnym wywołaniem, więc
+  wejście do katalogu nie może kosztować jednego wczytania obrazu na komórkę.
+  Sprawdzamy licznik wczytań, a nie czas - czas na maszynie CI potrafi skakać,
+  a licznik jest deterministyczny. Obraz 16 MB czytany 120 razy to prawie dwa
+  gigabajty na jedno wejście do katalogu; tak było przed wprowadzeniem cache'u. }
+procedure TestColumnEfficiency(const AImage: string);
+var
+  Name: string;
+  Entries: TStringList;
+  L: TStringList;
+  Before, After: Int64;
+  I, F: Integer;
+  Buf: array [0 .. 1023] of Byte;
+  W: WideString;
+  Cells: Integer;
+begin
+  WriteLn;
+  WriteLn('== Koszt kolumn: ', ExtractFileName(AImage));
+  Name := ExtractFileName(AImage);
+  L := TStringList.Create;
+  try
+    L.Add(AImage);
+    L.SaveToFile(ResolveConfigPath);
+  finally
+    L.Free;
+  end;
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\' + Name, Entries), 'katalog wylistowany');
+    Before := ImageLoadCount;
+    Cells := 0;
+    for I := 0 to Entries.Count - 1 do
+      for F := 0 to 4 do
+      begin
+        W := WideString('\' + Name + '\' +
+          Copy(Entries[I], 1, Pos('|', Entries[I]) - 1));
+        FsContentGetValueW(PWideChar(W), F, 0, @Buf[0], SizeOf(Buf), 0);
+        Inc(Cells);
+      end;
+    After := ImageLoadCount;
+    Check(Cells > 0, Format('zapytano o %d komórek kolumn', [Cells]));
+    Check(After - Before <= 2,
+      Format('obraz wczytany najwyżej 2 razy na %d komórek (%d)',
+        [Cells, After - Before]));
+  finally
+    Entries.Free;
+  end;
+end;
+
 procedure RunScenario(const AImageFile: string);
 var
   Entries: TStringList;
@@ -812,6 +862,7 @@ begin
   TestManagerRecursion(ExpandFileName(ParamStr(1)));
   TestDeleteInsideImage(ExpandFileName(ParamStr(1)));
   TestNameSeries(ExpandFileName(ParamStr(1)));
+  TestColumnEfficiency(ExpandFileName(ParamStr(1)));
 
   WriteLn;
   WriteLn(Format('Sprawdzeń: %d, niepowodzeń: %d', [Checks, Failures]));
