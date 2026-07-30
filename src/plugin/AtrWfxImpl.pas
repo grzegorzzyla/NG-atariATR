@@ -218,17 +218,26 @@ const
   ErrorNoMoreFiles = 18;
 {$ENDIF}
 
-procedure ReportEmptyDirectory;
-begin
-{$IFDEF WINDOWS}
-  SetLastError(ErrorNoMoreFiles);
-{$ENDIF}
-end;
+type
+  { Jak skończyło się listowanie. Kod błędu ustawiamy dopiero w eksportowanej
+    otoczce, bo na Windows zwalnianie pamięci przy wyjściu z funkcji nadpisuje
+    kod ostatniego błędu - łańcuchy i obiekty lokalne finalizują się PO naszym
+    SetLastError i menedżer widziałby zero. }
+  TFindStatus = (fstOk, fstEmpty, fstError);
 
-procedure ReportListingError;
+threadvar
+  { Menedżer plików woła wtyczkę z wielu wątków, więc status nie może być
+    wspólny. }
+  GFindStatus: TFindStatus;
+
+{ Ustawienie kodu błędu - wołane jako ostatnia instrukcja przed powrotem. }
+procedure ApplyFindStatus;
 begin
 {$IFDEF WINDOWS}
-  SetLastError(ErrorPathNotFound);
+  case GFindStatus of
+    fstEmpty: SetLastError(ErrorNoMoreFiles);
+    fstError: SetLastError(ErrorPathNotFound);
+  end;
 {$ENDIF}
 end;
 
@@ -1106,8 +1115,8 @@ begin
   AFindData.cFileName[Count] := #0;
 end;
 
-function FsFindFirstW(Path: PWideChar; var FindData: tWin32FindDataW): TWfxHandle;
-  stdcall;
+function DoFindFirstW(Path: PWideChar;
+  var FindData: tWin32FindDataW): TWfxHandle;
 var
   Parsed: TWfxPath;
   Enum: TWfxEnum;
@@ -1116,12 +1125,10 @@ var
   I: Integer;
 begin
   Result := WfxInvalidHandle;
+  GFindStatus := fstError;
   Parsed := ParsePath(string(WideString(Path)));
   if not Parsed.Valid then
-  begin
-    ReportListingError;
     Exit;
-  end;
 
   Enum := TWfxEnum.Create;
   try
@@ -1153,10 +1160,7 @@ begin
     else
     begin
       if not OpenImage(Parsed, Fs) then
-      begin
-        ReportListingError;
         Exit;
-      end;
       try
         Enum.Entries := Fs.ListDirectory(Parsed.AtariPath);
       finally
@@ -1166,7 +1170,7 @@ begin
       begin
         { Świeżo założony katalog jest pusty i musi dać się w niego wejść. }
         Enum.Free;
-        ReportEmptyDirectory;
+        GFindStatus := fstEmpty;
         Exit;
       end;
       FillFindDataW(Enum.Entries[0], FindData);
@@ -1174,14 +1178,24 @@ begin
 
     Enum.Index := 1;
     Result := TWfxHandle(Enum);
+    GFindStatus := fstOk;
   except
     on E: Exception do
     begin
       Enum.Free;
-      ReportListingError;
+      GFindStatus := fstError;
       Result := WfxInvalidHandle;
     end;
   end;
+end;
+
+{ Otoczka bez zmiennych zarządzanych: jej zakończenie nie zwalnia pamięci, więc
+  ustawiony tu kod błędu dotrwa do menedżera. }
+function FsFindFirstW(Path: PWideChar; var FindData: tWin32FindDataW): TWfxHandle;
+  stdcall;
+begin
+  Result := DoFindFirstW(Path, FindData);
+  ApplyFindStatus;
 end;
 
 function FsFindNextW(Hdl: TWfxHandle; var FindData: tWin32FindDataW): Boolean;
@@ -1218,8 +1232,8 @@ end;
 
 { Wersje ANSI listowania - Double Commander i Total Commander wołają wariant
   Unicode, ale interfejs wymaga obu. }
-function FsFindFirst(Path: PAnsiChar; var FindData: tWin32FindData): TWfxHandle;
-  stdcall;
+function DoFindFirstA(Path: PAnsiChar;
+  var FindData: tWin32FindData): TWfxHandle;
 var
   Wide: tWin32FindDataW;
   W: WideString;
@@ -1227,7 +1241,7 @@ var
   Count: Integer;
 begin
   W := WideString(string(AnsiString(Path)));
-  Result := FsFindFirstW(PWideChar(W), Wide);
+  Result := DoFindFirstW(PWideChar(W), Wide);
   if Result = WfxInvalidHandle then
     Exit;
   Move(Wide, FindData, SizeOf(FindData) - SizeOf(FindData.cFileName) -
@@ -1239,6 +1253,14 @@ begin
   FillChar(FindData.cFileName, SizeOf(FindData.cFileName), 0);
   if Count > 0 then
     Move(PAnsiChar(Ansi)^, FindData.cFileName[0], Count);
+end;
+
+{ Otoczka bez zmiennych zarządzanych - patrz komentarz przy TFindStatus. }
+function FsFindFirst(Path: PAnsiChar; var FindData: tWin32FindData): TWfxHandle;
+  stdcall;
+begin
+  Result := DoFindFirstA(Path, FindData);
+  ApplyFindStatus;
 end;
 
 function FsFindNext(Hdl: TWfxHandle; var FindData: tWin32FindData): Boolean;
