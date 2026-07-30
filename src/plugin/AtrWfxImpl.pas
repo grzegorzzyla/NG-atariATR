@@ -106,6 +106,11 @@ function FsContentGetValueW(FileName: PWideChar; FieldIndex, UnitIndex: Integer;
   FieldValue: Pointer; maxlen, Flags: Integer): Integer; stdcall;
 
 { Ścieżka pliku z listą obrazów - wyliczana raz, przydatna też testom. }
+{ Ile razy obraz został naprawdę wczytany z dysku. Wystawione dla testów:
+  wejście do katalogu z kolumnami musi kosztować jedno wczytanie, nie jedno na
+  komórkę - a taki regres jest niewidoczny w wynikach, tylko w czasie. }
+function ImageLoadCount: Int64;
+
 function ResolveConfigPath: string;
 
 { Konwersje czasu udostępnione, bo korzysta z nich harness testowy. }
@@ -157,10 +162,84 @@ var
   GLogProc: TWfxLogProc = nil;
   GIniPath: string = '';
 
+  { Bajty ostatnio otwartego obrazu. Menedżer woła wtyczkę wiele razy pod rząd -
+    listowanie, potem osobno każda komórka dodatkowych kolumn, potem każdy plik
+    do skopiowania - a każde z tych wywołań wczytywało obraz z dysku od nowa.
+    Przy obrazie 16 MB i pięciu kolumnach wejście do katalogu z 24 plikami to
+    było 120 wczytań, czyli prawie dwa gigabajty odczytu.
+
+    Klucz to ścieżka razem z rozmiarem i czasem modyfikacji pliku, więc zmiana
+    obrazu z zewnątrz (choćby przez atrtool) sama unieważnia cache. }
+  { Menedżer plików czyta dodatkowe kolumny z osobnego wątku, więc dostęp do
+    cache'ów musi być pod blokadą - inaczej dwa wątki mogłyby zobaczyć klucz
+    z jednego obrazu i bajty z drugiego. }
+  GCacheLock: TRTLCriticalSection;
+
+  GImageLoads: Int64 = 0;
+  GCachePath: string = '';
+  GCacheBytes: TBytes = nil;
+  GCacheSize: Int64 = -1;
+  GCacheTime: TDateTime = 0;
+
+  { Ostatnio wylistowany katalog. Kolumnom nie jest potrzebny cały obraz, tylko
+    wpis katalogu - a menedżer pyta o pięć pól na każdy wiersz osobnym
+    wywołaniem. Bez tego wejście do katalogu z 24 plikami wczytywało obraz
+    120 razy. }
+  GDirCacheImage: string = '';
+  GDirCacheDir: string = '';
+  GDirCacheSize: Int64 = -1;
+  GDirCacheTime: TDateTime = 0;
+  GDirCacheEntries: TAtariDirEntries = nil;
+
   { Kontekst trwającej operacji usuwania, zgłoszony przez FsStatusInfo.
     GDeleteOpRoot to katalog, w którym menedżer rozpoczął operację. }
   GDeleteOpActive: Boolean = False;
   GDeleteOpRoot: string = '';
+
+{ --- pomocnicze: rozróżnienie "pusto" od "błąd" ------------------------------ }
+
+{ FsFindFirst dla pustego katalogu zwraca nieprawidłowy uchwyt - tak samo jak
+  przy błędzie. Total Commander rozróżnia te dwa przypadki po kodzie ostatniego
+  błędu: ERROR_NO_MORE_FILES znaczy "katalog jest pusty" i panel po prostu
+  pokazuje puste okno, cokolwiek innego znaczy "nie da się otworzyć" i wejście
+  do katalogu jest odrzucane bez słowa. Double Commander jest tu pobłażliwy
+  i sam uznaje nieprawidłowy uchwyt za pusty katalog - dlatego brak tego kodu
+  było widać tylko w TC. }
+{$IFDEF WINDOWS}
+{ Deklaracja wprost z kernel32, bez włączania jednostki Windows. Ta jednostka
+  przesłania nazwy z SysUtils, których tu używamy - GetEnvironmentVariable,
+  FindClose - a także typ FILETIME, kolidujący z TWfxFileTime. Jedna funkcja
+  zewnętrzna jest tańsza niż kwalifikowanie kilkunastu wywołań. }
+procedure SetLastError(AErrorCode: LongWord); stdcall;
+  external 'kernel32' name 'SetLastError';
+
+const
+  ErrorPathNotFound = 3;
+  ErrorNoMoreFiles = 18;
+{$ENDIF}
+
+type
+  { Jak skończyło się listowanie. Kod błędu ustawiamy dopiero w eksportowanej
+    otoczce, bo na Windows zwalnianie pamięci przy wyjściu z funkcji nadpisuje
+    kod ostatniego błędu - łańcuchy i obiekty lokalne finalizują się PO naszym
+    SetLastError i menedżer widziałby zero. }
+  TFindStatus = (fstOk, fstEmpty, fstError);
+
+threadvar
+  { Menedżer plików woła wtyczkę z wielu wątków, więc status nie może być
+    wspólny. }
+  GFindStatus: TFindStatus;
+
+{ Ustawienie kodu błędu - wołane jako ostatnia instrukcja przed powrotem. }
+procedure ApplyFindStatus;
+begin
+{$IFDEF WINDOWS}
+  case GFindStatus of
+    fstEmpty: SetLastError(ErrorNoMoreFiles);
+    fstError: SetLastError(ErrorPathNotFound);
+  end;
+{$ENDIF}
+end;
 
 { --- pomocnicze: log kolejności wywołań -------------------------------------- }
 
@@ -194,6 +273,11 @@ begin
 end;
 
 { --- pomocnicze: konfiguracja ------------------------------------------------ }
+
+function ImageLoadCount: Int64;
+begin
+  Result := GImageLoads;
+end;
 
 function ResolveConfigPath: string;
 var
@@ -597,15 +681,174 @@ begin
 end;
 
 { Otwiera system plików obrazu wskazanego ścieżką. Zwraca nil, gdy nie da się. }
+{ Unieważnienie cache'u - po każdym zapisie, bo bajty na dysku przestały być
+  tym, co mamy w pamięci. }
+procedure DropImageCache;
+begin
+  EnterCriticalSection(GCacheLock);
+  try
+    GCachePath := '';
+    GCacheBytes := nil;
+    GCacheSize := -1;
+    GCacheTime := 0;
+    GDirCacheImage := '';
+    GDirCacheDir := '';
+    GDirCacheSize := -1;
+    GDirCacheTime := 0;
+    GDirCacheEntries := nil;
+  finally
+    LeaveCriticalSection(GCacheLock);
+  end;
+end;
+
+{ Znacznik pliku obrazu - rozmiar i czas modyfikacji. Zmiana obrazu z zewnątrz
+  (choćby przez atrtool) sama unieważnia cache. }
+function ImageStamp(const AFileName: string; out ASize: Int64;
+  out ATime: TDateTime): Boolean;
+var
+  Rec: TSearchRec;
+begin
+  Result := False;
+  ASize := 0;
+  ATime := 0;
+  { Rozmiar i czas jednym odpytaniem systemu - stąd FindFirst, a nie dwa
+    osobne wywołania. }
+  if SysUtils.FindFirst(AFileName, faAnyFile, Rec) <> 0 then
+    Exit;
+  try
+    ASize := Rec.Size;
+    ATime := FileDateToDateTime(Rec.Time);
+    Result := True;
+  finally
+    SysUtils.FindClose(Rec);
+  end;
+end;
+
+{ Wpisy katalogu - z cache'u, gdy to ten sam katalog w niezmienionym obrazie. }
+function CachedEntries(const AImageFile, ADirectory: string;
+  out AEntries: TAtariDirEntries): Boolean;
+var
+  Size: Int64;
+  Age: TDateTime;
+begin
+  Result := False;
+  if not ImageStamp(AImageFile, Size, Age) then
+    Exit;
+  EnterCriticalSection(GCacheLock);
+  try
+    if SameText(GDirCacheImage, AImageFile) and
+      SameText(GDirCacheDir, ADirectory) and (GDirCacheSize = Size) and
+      (GDirCacheTime = Age) then
+    begin
+      AEntries := GDirCacheEntries;
+      Result := True;
+    end;
+  finally
+    LeaveCriticalSection(GCacheLock);
+  end;
+end;
+
+procedure StoreEntries(const AImageFile, ADirectory: string;
+  const AEntries: TAtariDirEntries);
+var
+  Size: Int64;
+  Age: TDateTime;
+begin
+  if not ImageStamp(AImageFile, Size, Age) then
+    Exit;
+  EnterCriticalSection(GCacheLock);
+  try
+    GDirCacheImage := AImageFile;
+    GDirCacheDir := ADirectory;
+    GDirCacheSize := Size;
+    GDirCacheTime := Age;
+    GDirCacheEntries := AEntries;
+  finally
+    LeaveCriticalSection(GCacheLock);
+  end;
+end;
+
+{ Bajty obrazu: z cache'u, gdy plik się nie zmienił, inaczej z dysku. }
+function LoadImageBytes(const AFileName: string; out ABytes: TBytes): Boolean;
+var
+  Stream: TFileStream;
+  Size: Int64;
+  Age: TDateTime;
+begin
+  Result := False;
+  if not FileExists(AFileName) then
+    Exit;
+  try
+    Age := FileDateToDateTime(FileAge(AFileName));
+    Stream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
+    try
+      Size := Stream.Size;
+      EnterCriticalSection(GCacheLock);
+      try
+        if SameText(GCachePath, AFileName) and (GCacheSize = Size) and
+          (GCacheTime = Age) and (Length(GCacheBytes) = Size) then
+        begin
+          ABytes := GCacheBytes;
+          Exit(True);
+        end;
+      finally
+        LeaveCriticalSection(GCacheLock);
+      end;
+
+      SetLength(ABytes, Size);
+      if Size > 0 then
+        Stream.ReadBuffer(ABytes[0], Size);
+      Inc(GImageLoads);
+    finally
+      Stream.Free;
+    end;
+
+    EnterCriticalSection(GCacheLock);
+    try
+      GCachePath := AFileName;
+      GCacheBytes := ABytes;
+      GCacheSize := Size;
+      GCacheTime := Age;
+    finally
+      LeaveCriticalSection(GCacheLock);
+    end;
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      DropImageCache;
+      Result := False;
+    end;
+  end;
+end;
+
 function OpenImage(const APath: TWfxPath; out AFs: TAtariFileSystem): Boolean;
+var
+  Bytes: TBytes;
+  Stream: TBytesStream;
 begin
   AFs := nil;
   Result := False;
   if not APath.Valid or APath.IsRoot or (APath.ImageFile = '') then
     Exit;
   try
-    AFs := OpenFileSystemFromFile(APath.ImageFile);
+    if not LoadImageBytes(APath.ImageFile, Bytes) then
+      Exit;
+    { Kopia na potrzeby tego wywołania: system plików pisze po swoich bajtach,
+      a te w cache'u muszą zostać takie, jakie są na dysku. }
+    Stream := TBytesStream.Create(Bytes);
+    try
+      AFs := OpenFileSystemFromStream(Stream, APath.ImageFile);
+    finally
+      Stream.Free;
+    end;
     AFs.Image.FileName := APath.ImageFile;
+      { Zapis różnicowy: na dysk idą tylko zmienione sektory. Wtyczka robi wiele
+        drobnych operacji, więc odkładanie całego obrazu przy każdej z nich było
+        tu najdroższą rzeczą - przy obrazie 16 MB pod maszyną wirtualną liczoną
+        w minutach na plik. atrtool zostaje na bezpieczniejszej drodze przez
+        plik tymczasowy. }
+      AFs.Image.InPlaceWrites := True;
     Result := True;
   except
     on E: Exception do
@@ -872,8 +1115,8 @@ begin
   AFindData.cFileName[Count] := #0;
 end;
 
-function FsFindFirstW(Path: PWideChar; var FindData: tWin32FindDataW): TWfxHandle;
-  stdcall;
+function DoFindFirstW(Path: PWideChar;
+  var FindData: tWin32FindDataW): TWfxHandle;
 var
   Parsed: TWfxPath;
   Enum: TWfxEnum;
@@ -882,6 +1125,7 @@ var
   I: Integer;
 begin
   Result := WfxInvalidHandle;
+  GFindStatus := fstError;
   Parsed := ParsePath(string(WideString(Path)));
   if not Parsed.Valid then
     Exit;
@@ -924,7 +1168,9 @@ begin
       end;
       if Length(Enum.Entries) = 0 then
       begin
+        { Świeżo założony katalog jest pusty i musi dać się w niego wejść. }
         Enum.Free;
+        GFindStatus := fstEmpty;
         Exit;
       end;
       FillFindDataW(Enum.Entries[0], FindData);
@@ -932,13 +1178,24 @@ begin
 
     Enum.Index := 1;
     Result := TWfxHandle(Enum);
+    GFindStatus := fstOk;
   except
     on E: Exception do
     begin
       Enum.Free;
+      GFindStatus := fstError;
       Result := WfxInvalidHandle;
     end;
   end;
+end;
+
+{ Otoczka bez zmiennych zarządzanych: jej zakończenie nie zwalnia pamięci, więc
+  ustawiony tu kod błędu dotrwa do menedżera. }
+function FsFindFirstW(Path: PWideChar; var FindData: tWin32FindDataW): TWfxHandle;
+  stdcall;
+begin
+  Result := DoFindFirstW(Path, FindData);
+  ApplyFindStatus;
 end;
 
 function FsFindNextW(Hdl: TWfxHandle; var FindData: tWin32FindDataW): Boolean;
@@ -975,8 +1232,8 @@ end;
 
 { Wersje ANSI listowania - Double Commander i Total Commander wołają wariant
   Unicode, ale interfejs wymaga obu. }
-function FsFindFirst(Path: PAnsiChar; var FindData: tWin32FindData): TWfxHandle;
-  stdcall;
+function DoFindFirstA(Path: PAnsiChar;
+  var FindData: tWin32FindData): TWfxHandle;
 var
   Wide: tWin32FindDataW;
   W: WideString;
@@ -984,7 +1241,7 @@ var
   Count: Integer;
 begin
   W := WideString(string(AnsiString(Path)));
-  Result := FsFindFirstW(PWideChar(W), Wide);
+  Result := DoFindFirstW(PWideChar(W), Wide);
   if Result = WfxInvalidHandle then
     Exit;
   Move(Wide, FindData, SizeOf(FindData) - SizeOf(FindData.cFileName) -
@@ -996,6 +1253,14 @@ begin
   FillChar(FindData.cFileName, SizeOf(FindData.cFileName), 0);
   if Count > 0 then
     Move(PAnsiChar(Ansi)^, FindData.cFileName[0], Count);
+end;
+
+{ Otoczka bez zmiennych zarządzanych - patrz komentarz przy TFindStatus. }
+function FsFindFirst(Path: PAnsiChar; var FindData: tWin32FindData): TWfxHandle;
+  stdcall;
+begin
+  Result := DoFindFirstA(Path, FindData);
+  ApplyFindStatus;
 end;
 
 function FsFindNext(Hdl: TWfxHandle; var FindData: tWin32FindData): Boolean;
@@ -1242,6 +1507,7 @@ begin
         Fs.SetTimestamp(Target, Age);
 
       Fs.Save;
+      DropImageCache;
 
       if (ACopyFlags and FS_COPYFLAGS_MOVE) <> 0 then
         SysUtils.DeleteFile(ALocal);
@@ -1344,6 +1610,7 @@ begin
       end;
 
       Fs.Save;
+      DropImageCache;
       Result := FS_FILE_OK;
     except
       on E: EAtariFsFull do
@@ -1429,6 +1696,7 @@ begin
         Fs.SetLocked(Parsed.AtariPath, False);
       Fs.DeleteFile(Parsed.AtariPath);
       Fs.Save;
+      DropImageCache;
       Result := True;
     except
       on E: Exception do
@@ -1524,6 +1792,7 @@ begin
     try
       Fs.RemoveDirectory(Parsed.AtariPath);
       Fs.Save;
+      DropImageCache;
       Result := True;
     except
       on E: Exception do
@@ -1563,6 +1832,7 @@ begin
       Target := CombineAtariPath(Parent, Fs.MakeValidName(Name));
       Fs.CreateDirectory(Target);
       Fs.Save;
+      DropImageCache;
       Result := True;
     except
       on E: Exception do
@@ -1603,6 +1873,7 @@ begin
       Fs.SetLocked(Parsed.AtariPath,
         (ANewAttr and FILE_ATTRIBUTE_READONLY) <> 0);
       Fs.Save;
+      DropImageCache;
       Result := True;
     except
       on E: Exception do
@@ -1647,6 +1918,7 @@ begin
       Result := Fs.SetTimestamp(Parsed.AtariPath, Stamp);
       if Result then
         Fs.Save;
+        DropImageCache;
     except
       on E: Exception do
         Result := False;
@@ -1746,84 +2018,123 @@ begin
   Result := FieldTypes[FieldIndex];
 end;
 
+function StringField(const AText: string; AFieldValue: Pointer;
+  AMaxLen: Integer): Integer;
+var
+  Wide: WideString;
+  Count: Integer;
+begin
+  if AText = '' then
+    Exit(ft_fieldempty);
+  Wide := WideString(AText);
+  Count := Length(Wide);
+  if Count > (AMaxLen div SizeOf(WideChar)) - 1 then
+    Count := (AMaxLen div SizeOf(WideChar)) - 1;
+  if Count > 0 then
+    Move(PWideChar(Wide)^, AFieldValue^, Count * SizeOf(WideChar));
+  PWideChar(AFieldValue)[Count] := #0;
+  Result := ft_stringw;
+end;
+
+{ Wartość kolumny z gotowego wpisu katalogu. Wydzielone, bo wpis może pochodzić
+  z cache'u listingu i wtedy obraz nie jest w ogóle otwierany. }
+function FieldFromEntry(const AEntry: TAtariDirEntry; AFieldIndex: Integer;
+  AFieldValue: Pointer; AMaxLen: Integer): Integer;
+var
+  Text: string;
+begin
+  case AFieldIndex of
+    0:
+      begin
+        PInteger(AFieldValue)^ := Integer(AEntry.FirstSector);
+        Result := ft_numeric_32;
+      end;
+    1:
+      begin
+        PInteger(AFieldValue)^ := Integer(AEntry.SizeSectors);
+        Result := ft_numeric_32;
+      end;
+    3:
+      begin
+        PInteger(AFieldValue)^ := Ord(af16BitLinks in AEntry.Attrs);
+        Result := ft_boolean;
+      end;
+    4:
+      begin
+        Text := '';
+        if afLocked in AEntry.Attrs then
+          Text := Text + 'zablokowany ';
+        if afHidden in AEntry.Attrs then
+          Text := Text + 'ukryty ';
+        if afArchived in AEntry.Attrs then
+          Text := Text + 'archiwalny ';
+        if af16BitLinks in AEntry.Attrs then
+          Text := Text + '16-bit ';
+        Result := StringField(Trim(Text), AFieldValue, AMaxLen);
+      end;
+  else
+    Result := ft_nosuchfield;
+  end;
+end;
+
 function GetFieldValue(const ARemote: string; AFieldIndex: Integer;
   AFieldValue: Pointer; AMaxLen: Integer): Integer;
 var
   Parsed: TWfxPath;
   Fs: TAtariFileSystem;
   Entry: TAtariDirEntry;
-  Text: string;
-  Wide: WideString;
-  Count: Integer;
+  Entries: TAtariDirEntries;
+  Dir, Leaf: string;
+  I: Integer;
 begin
   if (AFieldValue = nil) or (AMaxLen <= 0) then
     Exit(ft_fieldempty);
   Parsed := ParsePath(ARemote);
   if not Parsed.Valid or Parsed.IsRoot then
     Exit(ft_fieldempty);
+
+  { Kolumnom o pliku wystarczy wpis katalogu, a menedżer pyta o każde pole
+    osobnym wywołaniem - i robi to z osobnego wątku. Bez tego skrótu każde
+    pytanie wczytywało cały obraz: przy 24 plikach i pięciu kolumnach 120 razy,
+    czyli prawie dwa gigabajty odczytu na jedno wejście do katalogu. }
+  if (AFieldIndex <> 2) and (Parsed.AtariPath <> '') and
+    SplitPathParent(Parsed.AtariPath, Dir, Leaf) then
+  begin
+    if not CachedEntries(Parsed.ImageFile, Dir, Entries) then
+    begin
+      if not OpenImage(Parsed, Fs) then
+        Exit(ft_fileerror);
+      try
+        try
+          Entries := Fs.ListDirectory(Dir);
+          StoreEntries(Parsed.ImageFile, Dir, Entries);
+        except
+          on E: Exception do
+            Exit(ft_fileerror);
+        end;
+      finally
+        Fs.Free;
+      end;
+    end;
+
+    for I := 0 to High(Entries) do
+      if SameText(Entries[I].Name, Leaf) then
+        Exit(FieldFromEntry(Entries[I], AFieldIndex, AFieldValue, AMaxLen));
+    Exit(ft_fieldempty);
+  end;
+
+  { Kolumna "system plików" ma sens także dla samego obrazu - tu obraz trzeba
+    otworzyć, ale menedżer pyta o to raz na wiersz obrazu, nie na każdy plik. }
   if not OpenImage(Parsed, Fs) then
     Exit(ft_fileerror);
   try
     try
-      { Kolumna "system plików" ma sens także dla samego obrazu. }
       if AFieldIndex = 2 then
-      begin
-        Text := Fs.TypeName;
-        Wide := WideString(Text);
-        Count := Length(Wide);
-        if Count > (AMaxLen div SizeOf(WideChar)) - 1 then
-          Count := (AMaxLen div SizeOf(WideChar)) - 1;
-        if Count > 0 then
-          Move(PWideChar(Wide)^, AFieldValue^, Count * SizeOf(WideChar));
-        PWideChar(AFieldValue)[Count] := #0;
-        Exit(ft_stringw);
-      end;
+        Exit(StringField(Fs.TypeName, AFieldValue, AMaxLen));
 
       if (Parsed.AtariPath = '') or not Fs.FindEntry(Parsed.AtariPath, Entry) then
         Exit(ft_fieldempty);
-
-      case AFieldIndex of
-        0:
-          begin
-            PInteger(AFieldValue)^ := Integer(Entry.FirstSector);
-            Result := ft_numeric_32;
-          end;
-        1:
-          begin
-            PInteger(AFieldValue)^ := Integer(Entry.SizeSectors);
-            Result := ft_numeric_32;
-          end;
-        3:
-          begin
-            PInteger(AFieldValue)^ := Ord(af16BitLinks in Entry.Attrs);
-            Result := ft_boolean;
-          end;
-        4:
-          begin
-            Text := '';
-            if afLocked in Entry.Attrs then
-              Text := Text + 'zablokowany ';
-            if afHidden in Entry.Attrs then
-              Text := Text + 'ukryty ';
-            if afArchived in Entry.Attrs then
-              Text := Text + 'archiwalny ';
-            if af16BitLinks in Entry.Attrs then
-              Text := Text + '16-bit ';
-            Text := Trim(Text);
-            if Text = '' then
-              Exit(ft_fieldempty);
-            Wide := WideString(Text);
-            Count := Length(Wide);
-            if Count > (AMaxLen div SizeOf(WideChar)) - 1 then
-              Count := (AMaxLen div SizeOf(WideChar)) - 1;
-            if Count > 0 then
-              Move(PWideChar(Wide)^, AFieldValue^, Count * SizeOf(WideChar));
-            PWideChar(AFieldValue)[Count] := #0;
-            Result := ft_stringw;
-          end;
-      else
-        Result := ft_nosuchfield;
-      end;
+      Result := FieldFromEntry(Entry, AFieldIndex, AFieldValue, AMaxLen);
     except
       on E: Exception do
         Result := ft_fileerror;
@@ -1846,5 +2157,11 @@ begin
   Result := GetFieldValue(string(AnsiString(FileName)), FieldIndex, FieldValue,
     maxlen);
 end;
+
+initialization
+  InitCriticalSection(GCacheLock);
+
+finalization
+  DoneCriticalSection(GCacheLock);
 
 end.

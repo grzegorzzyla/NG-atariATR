@@ -65,6 +65,17 @@ type
     { Nagłówek zachowywany w oryginale, żeby nie gubić CRC/pól nieużywanych. }
     FHeader: array [0 .. AtrHeaderSize - 1] of Byte;
     FData: TBytes;
+    { Kopia danych z chwili wczytania. Zapis różnicowy porównuje się z nią, żeby
+      odłożyć na dysk tylko te sektory, które faktycznie się zmieniły. Kod
+      systemów plików pisze wprost przez SectorPtr, więc znaczniki ustawiane
+      przy każdym zapisie byłyby zawodne - jeden pominięty zapis to cicha utrata
+      danych. Porównanie nie da się oszukać. }
+    FBaseline: TBytes;
+    FInPlaceWrites: Boolean;
+    function FirstContiguousSector: LongWord;
+    procedure UpdateHeader;
+    procedure SnapshotBaseline;
+    function SaveInPlace(const AFileName: string): Boolean;
     procedure InitGeometry(ASectorSize: Word; ASectorCount: LongWord;
       AShortBootSectors: Boolean);
     procedure LoadAtr(AStream: TStream; AMode: TBootSectorMode);
@@ -85,6 +96,19 @@ type
     { Zapis przez plik tymczasowy + podmiana, żeby przerwany zapis nie zniszczył
       istniejącego obrazu. }
     procedure SaveToFile(const AFileName: string = '');
+
+    { Zapis różnicowy: nadpisanie w miejscu tylko tych sektorów, które się
+      zmieniły, zamiast odkładania całego obrazu przez plik tymczasowy. Dla
+      obrazu 16 MB to różnica między kilkoma kilobajtami a 16 MB na każdy
+      dodany plik - widoczna wszędzie, a dramatyczna, gdy obraz leży na dysku
+      sieciowym albo w folderze współdzielonym maszyny wirtualnej.
+
+      Kosztem jest atomowość: przerwany zapis zostawia obraz częściowo
+      zmieniony, podczas gdy droga przez plik tymczasowy zostawia nietknięty
+      oryginał. Dlatego domyślnie wyłączone - włączają to wtyczki menedżerów
+      plików, gdzie operacji jest wiele i są drobne. atrtool zostaje na drodze
+      bezpiecznej. }
+    property InPlaceWrites: Boolean read FInPlaceWrites write FInPlaceWrites;
 
     { Wskaźnik na początek sektora (1-based). Najszybsza droga dla kodu FS. }
     function SectorPtr(ASector: LongWord): PByte;
@@ -218,6 +242,9 @@ begin
     FKind := ckXfd;
     LoadXfd(AStream);
   end;
+
+  { Stan odniesienia dla zapisu różnicowego - patrz SaveInPlace. }
+  SnapshotBaseline;
 end;
 
 constructor TAtrImage.CreateFromFile(const AFileName: string;
@@ -326,56 +353,205 @@ begin
   ReadSectorsFrom(AStream);
 end;
 
+{ Wczytanie danych obrazu. Krótkie sektory bootu idą pojedynczo, cała reszta
+  jednym odczytem - obraz 16 MB to 65535 sektorów, a odczyt sektor po sektorze
+  oznaczał tyle samo wywołań systemowych. Na dysku lokalnym to ułamki
+  mikrosekundy każde, ale przez emulację, folder współdzielony maszyny wirtualnej
+  albo skaner antywirusowy robi się z tego różnica między sekundami i godzinami. }
 procedure TAtrImage.ReadSectorsFrom(AStream: TStream);
 var
-  Sector: LongWord;
+  Sector, First: LongWord;
   Want, Got: Integer;
   Offset: NativeInt;
+  BulkBytes, BulkGot: Int64;
 begin
   FSectorsPresent := 0;
-  for Sector := 1 to FSectorCount do
+  First := FirstContiguousSector;
+
+  { Sektory o rozmiarze innym niż SectorSize - w praktyce trzy sektory bootu. }
+  for Sector := 1 to First - 1 do
   begin
     Want := SectorDataSize(Sector);
     Offset := GetSectorOffset(Sector);
     Got := AStream.Read(FData[Offset], Want);
     if Got < Want then
     begin
-      { Plik krótszy niż zapowiada nagłówek - brakujące sektory zostają zerowe. }
       FTruncated := True;
-      Break;
+      Exit;
     end;
     FSectorsPresent := Sector;
   end;
+
+  if First > FSectorCount then
+    Exit;
+
+  BulkBytes := Int64(FSectorCount - First + 1) * FSectorSize;
+  BulkGot := AStream.Read(FData[GetSectorOffset(First)], BulkBytes);
+  if BulkGot < 0 then
+    BulkGot := 0;
+
+  { Plik krótszy niż zapowiada nagłówek - brakujące sektory zostają zerowe.
+    Sektor przeczytany częściowo nie liczy się jako obecny, tak samo jak
+    w odczycie sektor po sektorze. }
+  FSectorsPresent := First - 1 + LongWord(BulkGot div FSectorSize);
+  if BulkGot < BulkBytes then
+    FTruncated := True;
+end;
+
+{ Pierwszy sektor, od którego układ w pamięci pokrywa się z układem w pliku.
+  Krótkie sektory bootu w obrazach DD/QD zajmują w pliku 128 bajtów, a w pamięci
+  SectorSize, więc dopiero za nimi da się czytać i pisać jednym ruchem. }
+function TAtrImage.FirstContiguousSector: LongWord;
+begin
+  Result := 1;
+  while (Result <= FSectorCount) and (Result <= 3) and
+    (SectorDataSize(Result) <> FSectorSize) do
+    Inc(Result);
+end;
+
+procedure TAtrImage.UpdateHeader;
+var
+  DataSize: Int64;
+  Paragraphs: LongWord;
+begin
+  if FKind <> ckAtr then
+    Exit;
+  DataSize := ImageDataSize;
+  Paragraphs := DataSize div 16;
+
+  FHeader[0] := AtrMagic and $FF;
+  FHeader[1] := AtrMagic shr 8;
+  FHeader[2] := Paragraphs and $FF;
+  FHeader[3] := (Paragraphs shr 8) and $FF;
+  FHeader[4] := FSectorSize and $FF;
+  FHeader[5] := (FSectorSize shr 8) and $FF;
+  FHeader[6] := (Paragraphs shr 16) and $FF;
+  if FWriteProtected then
+    FHeader[15] := FHeader[15] or $01
+  else
+    FHeader[15] := FHeader[15] and not $01;
+end;
+
+{ Zapamiętanie stanu, względem którego liczymy różnice przy zapisie. }
+procedure TAtrImage.SnapshotBaseline;
+begin
+  SetLength(FBaseline, Length(FData));
+  if Length(FData) > 0 then
+    Move(FData[0], FBaseline[0], Length(FData));
 end;
 
 procedure TAtrImage.SaveToStream(AStream: TStream);
 var
-  Sector: LongWord;
-  DataSize: Int64;
-  Paragraphs: LongWord;
+  Sector, First: LongWord;
 begin
+  UpdateHeader;
   if FKind = ckAtr then
-  begin
-    DataSize := ImageDataSize;
-    Paragraphs := DataSize div 16;
-
-    FHeader[0] := AtrMagic and $FF;
-    FHeader[1] := AtrMagic shr 8;
-    FHeader[2] := Paragraphs and $FF;
-    FHeader[3] := (Paragraphs shr 8) and $FF;
-    FHeader[4] := FSectorSize and $FF;
-    FHeader[5] := (FSectorSize shr 8) and $FF;
-    FHeader[6] := (Paragraphs shr 16) and $FF;
-    if FWriteProtected then
-      FHeader[15] := FHeader[15] or $01
-    else
-      FHeader[15] := FHeader[15] and not $01;
-
     AStream.WriteBuffer(FHeader[0], AtrHeaderSize);
+
+  First := FirstContiguousSector;
+  for Sector := 1 to First - 1 do
+    AStream.WriteBuffer(FData[GetSectorOffset(Sector)], SectorDataSize(Sector));
+
+  { Reszta jednym zapisem - patrz komentarz przy ReadSectorsFrom. }
+  if First <= FSectorCount then
+    AStream.WriteBuffer(FData[GetSectorOffset(First)],
+      Int64(FSectorCount - First + 1) * FSectorSize);
+end;
+
+{ Nadpisanie w miejscu tylko zmienionych sektorów. Zwraca False, gdy nie da się
+  tego bezpiecznie zrobić - wtedy wołający idzie drogą przez plik tymczasowy.
+
+  Offsety w pliku nie są tym samym co offsety w pamięci: w obrazach DD/QD trzy
+  sektory bootu zajmują w pliku po 128 bajtów, a w pamięci po SectorSize.
+  Dlatego idziemy sektor po sektorze i liczymy pozycję w pliku tak samo, jak
+  robi to SaveToStream. }
+function TAtrImage.SaveInPlace(const AFileName: string): Boolean;
+var
+  Stream: TFileStream;
+  Sector, RunStart: LongWord;
+  FileOffset, RunOffset, RunBytes, Expected: Int64;
+
+  function SectorChanged(ASector: LongWord): Boolean;
+  var
+    Offset: NativeInt;
+  begin
+    Offset := GetSectorOffset(ASector);
+    Result := not CompareMem(@FData[Offset], @FBaseline[Offset],
+      SectorDataSize(ASector));
   end;
 
-  for Sector := 1 to FSectorCount do
-    AStream.WriteBuffer(FData[GetSectorOffset(Sector)], SectorDataSize(Sector));
+  { Dwa kolejne sektory da się zapisać jednym ruchem tylko wtedy, gdy oba
+    zajmują w pliku tyle samo, ile w pamięci. Krótkie sektory bootu w obrazach
+    DD/QD tego nie spełniają: w pliku mają 128 bajtów, w pamięci SectorSize,
+    więc ciąg przez tę granicę zapisałby dane pod złe offsety. }
+  function CanExtendRun(ASector: LongWord): Boolean;
+  begin
+    Result := (ASector < FSectorCount) and
+      (SectorDataSize(ASector) = FSectorSize) and
+      (SectorDataSize(ASector + 1) = FSectorSize) and
+      SectorChanged(ASector + 1);
+  end;
+
+begin
+  Result := False;
+  if Length(FBaseline) <> Length(FData) then
+    Exit;
+  if not FileExists(AFileName) then
+    Exit;
+
+  Expected := ImageDataSize;
+  if FKind = ckAtr then
+    Expected := Expected + AtrHeaderSize;
+
+  UpdateHeader;
+  Stream := TFileStream.Create(AFileName, fmOpenReadWrite or fmShareExclusive);
+  try
+    { Rozmiar musi się zgadzać co do bajtu - inaczej to nie jest ten obraz
+      i zapis w miejscu mógłby go rozjechać. }
+    if Stream.Size <> Expected then
+      Exit(False);
+
+    if FKind = ckAtr then
+    begin
+      Stream.Position := 0;
+      Stream.WriteBuffer(FHeader[0], AtrHeaderSize);
+      FileOffset := AtrHeaderSize;
+    end
+    else
+      FileOffset := 0;
+
+    Sector := 1;
+    while Sector <= FSectorCount do
+    begin
+      if not SectorChanged(Sector) then
+      begin
+        FileOffset := FileOffset + SectorDataSize(Sector);
+        Inc(Sector);
+        Continue;
+      end;
+
+      RunStart := Sector;
+      RunOffset := FileOffset;
+      RunBytes := SectorDataSize(Sector);
+      FileOffset := FileOffset + SectorDataSize(Sector);
+
+      while CanExtendRun(Sector) do
+      begin
+        Inc(Sector);
+        RunBytes := RunBytes + SectorDataSize(Sector);
+        FileOffset := FileOffset + SectorDataSize(Sector);
+      end;
+
+      Stream.Position := RunOffset;
+      Stream.WriteBuffer(FData[GetSectorOffset(RunStart)], RunBytes);
+      Inc(Sector);
+    end;
+    Result := True;
+  finally
+    Stream.Free;
+  end;
+  if Result then
+    SnapshotBaseline;
 end;
 
 procedure TAtrImage.SaveToFile(const AFileName: string);
@@ -389,6 +565,13 @@ begin
     Target := FFileName;
   if Target = '' then
     raise EAtrError.Create('Nie podano nazwy pliku do zapisu');
+
+  if FInPlaceWrites and SaveInPlace(Target) then
+  begin
+    FFileName := Target;
+    FModified := False;
+    Exit;
+  end;
 
   TempName := Target + '.tmp';
   Stream := TFileStream.Create(TempName, fmCreate);

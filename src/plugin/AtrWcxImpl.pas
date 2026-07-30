@@ -758,6 +758,12 @@ begin
     try
       Fs := OpenFileSystemFromFile(APackedFile);
       Fs.Image.FileName := APackedFile;
+      { Zapis różnicowy: na dysk idą tylko zmienione sektory. Wtyczka robi wiele
+        drobnych operacji, więc odkładanie całego obrazu przy każdej z nich było
+        tu najdroższą rzeczą - przy obrazie 16 MB pod maszyną wirtualną liczoną
+        w minutach na plik. atrtool zostaje na bezpieczniejszej drodze przez
+        plik tymczasowy. }
+      Fs.Image.InPlaceWrites := True;
 
       TargetDir := NormalizePath(ToAtariPath(ASubPath));
       if TargetDir <> '' then
@@ -940,6 +946,12 @@ begin
   try
     Fs := OpenFileSystemFromFile(APackedFile);
     Fs.Image.FileName := APackedFile;
+      { Zapis różnicowy: na dysk idą tylko zmienione sektory. Wtyczka robi wiele
+        drobnych operacji, więc odkładanie całego obrazu przy każdej z nich było
+        tu najdroższą rzeczą - przy obrazie 16 MB pod maszyną wirtualną liczoną
+        w minutach na plik. atrtool zostaje na bezpieczniejszej drodze przez
+        plik tymczasowy. }
+      Fs.Image.InPlaceWrites := True;
 
     for I := 0 to AList.Count - 1 do
     begin

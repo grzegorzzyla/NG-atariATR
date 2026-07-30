@@ -8,7 +8,9 @@ name: CI
 
 on:
   push:
-    branches: [main, 'wfx-*', 'wcx-*']
+    # Gałęzie robocze też budujemy - z nich pobieramy binarki Windows do
+    # sprawdzenia w Total Commanderze, bez robienia wydania.
+    branches: [main, '*-*']
   pull_request:
   workflow_dispatch:
 

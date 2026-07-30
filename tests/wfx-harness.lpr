@@ -617,6 +617,120 @@ begin
     'powtórka długiej nazwy trafia w SWÓJ plik, nie w sąsiada');
 end;
 
+{ Wydajność: menedżer pyta o każdą komórkę kolumn osobnym wywołaniem, więc
+  wejście do katalogu nie może kosztować jednego wczytania obrazu na komórkę.
+  Sprawdzamy licznik wczytań, a nie czas - czas na maszynie CI potrafi skakać,
+  a licznik jest deterministyczny. Obraz 16 MB czytany 120 razy to prawie dwa
+  gigabajty na jedno wejście do katalogu; tak było przed wprowadzeniem cache'u. }
+procedure TestColumnEfficiency(const AImage: string);
+var
+  Name: string;
+  Entries: TStringList;
+  L: TStringList;
+  Before, After: Int64;
+  I, F: Integer;
+  Buf: array [0 .. 1023] of Byte;
+  W: WideString;
+  Cells: Integer;
+begin
+  WriteLn;
+  WriteLn('== Koszt kolumn: ', ExtractFileName(AImage));
+  Name := ExtractFileName(AImage);
+  L := TStringList.Create;
+  try
+    L.Add(AImage);
+    L.SaveToFile(ResolveConfigPath);
+  finally
+    L.Free;
+  end;
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\' + Name, Entries), 'katalog wylistowany');
+    Before := ImageLoadCount;
+    Cells := 0;
+    for I := 0 to Entries.Count - 1 do
+      for F := 0 to 4 do
+      begin
+        W := WideString('\' + Name + '\' +
+          Copy(Entries[I], 1, Pos('|', Entries[I]) - 1));
+        FsContentGetValueW(PWideChar(W), F, 0, @Buf[0], SizeOf(Buf), 0);
+        Inc(Cells);
+      end;
+    After := ImageLoadCount;
+    Check(Cells > 0, Format('zapytano o %d komórek kolumn', [Cells]));
+    Check(After - Before <= 2,
+      Format('obraz wczytany najwyżej 2 razy na %d komórek (%d)',
+        [Cells, After - Before]));
+  finally
+    Entries.Free;
+  end;
+end;
+
+{ Świeżo założony katalog jest pusty i musi dać się w niego wejść. Total
+  Commander rozpoznaje pusty katalog po kodzie ostatniego błędu - bez niego nie
+  wchodzi w ogóle, milcząc. Double Commander sam uznaje nieprawidłowy uchwyt za
+  pusty katalog, dlatego wada była widoczna tylko w TC. }
+procedure TestEmptyDirectory(const AImage: string);
+var
+  Name, Dir: string;
+  Hdl: TWfxHandle;
+  FindData: tWin32FindDataW;
+  W: WideString;
+  L: TStringList;
+  Entries: TStringList;
+  Size: Int64;
+  Attr: Integer;
+  Err: Integer;
+begin
+  WriteLn;
+  WriteLn('== Pusty katalog: ', ExtractFileName(AImage));
+  Name := ExtractFileName(AImage);
+  L := TStringList.Create;
+  try
+    L.Add(AImage);
+    L.SaveToFile(ResolveConfigPath);
+  finally
+    L.Free;
+  end;
+
+  Dir := '\' + Name + '\PUSTY';
+  Check(FsMkDirW(PWideChar(WideString(Dir))), 'katalog założony');
+
+  { Wejście do pustego katalogu: uchwyt jest nieprawidłowy, bo nie ma pierwszego
+    wpisu do zwrócenia - ale kod błędu musi mówić "pusto", nie "błąd". }
+  W := WideString(Dir);
+  Hdl := FsFindFirstW(PWideChar(W), FindData);
+  Err := GetLastOSError;
+  Check(Hdl = WfxInvalidHandle, 'pusty katalog nie daje uchwytu');
+{$IFDEF WINDOWS}
+  { ERROR_NO_MORE_FILES = 18 }
+  Check(Err = 18, Format('kod błędu mówi "pusto", nie "błąd" (%d)', [Err]));
+{$ELSE}
+  { Na Uniksach SetLastError nie istnieje - sprawdzamy tylko to, co ma znaczenie
+    dla Double Commandera. }
+  Check(True, 'kod błędu sprawdzany na Windows (tu nie dotyczy)');
+{$ENDIF}
+
+  { I najważniejsze: do pustego katalogu musi dać się wgrać plik. }
+  Check(FsPutFileW(PWideChar(WideString(ParamStr(0))),
+    PWideChar(WideString(Dir + '\WEWNATRZ.TXT')), 0) = FS_FILE_OK,
+    'plik wgrany do pustego katalogu');
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir(Dir, Entries), 'katalog z jednym plikiem daje się wylistować');
+    Check(HasEntry(Entries, 'WEWNATRZ.TXT', Size, Attr),
+      'wgrany plik widać w katalogu');
+  finally
+    Entries.Free;
+  end;
+
+  { Sprzątanie, żeby kolejne przebiegi zaczynały od tego samego stanu. }
+  FsDeleteFileW(PWideChar(WideString(Dir + '\WEWNATRZ.TXT')));
+  FsRemoveDirW(PWideChar(WideString(Dir)));
+end;
+
 procedure RunScenario(const AImageFile: string);
 var
   Entries: TStringList;
@@ -812,6 +926,8 @@ begin
   TestManagerRecursion(ExpandFileName(ParamStr(1)));
   TestDeleteInsideImage(ExpandFileName(ParamStr(1)));
   TestNameSeries(ExpandFileName(ParamStr(1)));
+  TestColumnEfficiency(ExpandFileName(ParamStr(1)));
+  TestEmptyDirectory(ExpandFileName(ParamStr(1)));
 
   WriteLn;
   WriteLn(Format('Sprawdzeń: %d, niepowodzeń: %d', [Checks, Failures]));

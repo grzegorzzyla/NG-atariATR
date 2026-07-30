@@ -19,7 +19,7 @@ unit Atari.Fs.Detect;
 interface
 
 uses
-  SysUtils, Atari.Atr, Atari.FileSystem, Atari.Fs.Dos2, Atari.Fs.Sparta;
+  SysUtils, Classes, Atari.Atr, Atari.FileSystem, Atari.Fs.Dos2, Atari.Fs.Sparta;
 
 { Klasa systemu plików rozpoznanego w obrazie albo nil. }
 function DetectFileSystemClass(AImage: TAtrImage): TAtariFileSystemClass;
@@ -34,6 +34,8 @@ function CreateFileSystem(AImage: TAtrImage;
   Zwrócony obiekt jest właścicielem obrazu. Rzuca wyjątek, gdy nie udało się
   rozpoznać systemu plików. }
 function OpenFileSystemFromFile(const AFileName: string): TAtariFileSystem;
+function OpenFileSystemFromStream(AStream: TStream;
+  const AFileName: string): TAtariFileSystem;
 
 { Czy obraz wymagał alternatywnej interpretacji sektorów bootu - do
   poinformowania użytkownika, że nagłówek pliku jest niespójny. }
@@ -70,6 +72,57 @@ begin
   if FsClass = nil then
     Exit;
   Result := FsClass.Create(AImage, AOwnsImage);
+end;
+
+{ Ta sama logika co przy otwieraniu z pliku, ale dane bierzemy z gotowego
+  strumienia. Pozwala wtyczce trzymać raz wczytany obraz w pamięci i nie sięgać
+  na dysk przy każdym wywołaniu. }
+function OpenFileSystemFromStream(AStream: TStream;
+  const AFileName: string): TAtariFileSystem;
+var
+  Image: TAtrImage;
+  Fs: TAtariFileSystem;
+  Alternate: TBootSectorMode;
+begin
+  GLastOpenUsedAlternate := False;
+
+  AStream.Position := 0;
+  Image := TAtrImage.CreateFromStream(AStream, AFileName, bsAuto);
+  try
+    Fs := CreateFileSystem(Image, True);
+  except
+    Image.Free;
+    raise;
+  end;
+  if Fs <> nil then
+    Exit(Fs);
+
+  if (Image.Kind = ckAtr) and (Image.SectorSize > BootSectorSize) then
+  begin
+    if Image.ShortBootSectors then
+      Alternate := bsFull
+    else
+      Alternate := bsShort;
+    Image.Free;
+
+    AStream.Position := 0;
+    Image := TAtrImage.CreateFromStream(AStream, AFileName, Alternate);
+    try
+      Fs := CreateFileSystem(Image, True);
+    except
+      Image.Free;
+      raise;
+    end;
+    if Fs <> nil then
+    begin
+      GLastOpenUsedAlternate := True;
+      Exit(Fs);
+    end;
+  end;
+
+  Image.Free;
+  raise EAtariFsNoFileSystem.CreateFmt(
+    'OBRAZ BEZ SYSTEMU PLIKÓW: %s', [ExtractFileName(AFileName)]);
 end;
 
 function OpenFileSystemFromFile(const AFileName: string): TAtariFileSystem;
