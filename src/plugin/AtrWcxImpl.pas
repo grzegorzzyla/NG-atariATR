@@ -639,8 +639,9 @@ end;
 function UniqueTargetName(AFs: TAtariFileSystem; AUsed: TStringList;
   const ADirectory, AHostName: string): string;
 var
-  Base, Ext, Candidate, Suffix: string;
-  DotPos, Counter: Integer;
+  Base, Ext, Candidate: string;
+  DotPos, Counter, Width, Slots: Integer;
+  Hash: LongWord;
 
   { Kolizje liczymy w obrębie katalogu docelowego - dwa pliki o tej samej
     nazwie w różnych katalogach to nie kolizja. }
@@ -672,15 +673,26 @@ begin
     Ext := '';
   end;
 
-  for Counter := 0 to 99 do
+  { Nazwa skrócona nosi już indeks ze skrótu nazwy źródłowej (patrz
+    MakeAtariNameEx), więc tu jesteśmy tylko wtedy, gdy dwie RÓŻNE nazwy z dysku
+    trafiły w to samo miejsce. Szukamy kolejnego wolnego wariantu, zaczynając od
+    wyliczonego ze skrótu, i rozszerzamy indeks, gdy szesnaście miejsc się
+    wyczerpie: katalog MyDOS mieści 64 wpisy, a SpartaDOS tysiące. }
+  Hash := AtariNameHash(ChangeFileExt(ExtractFileName(AHostName), ''));
+  for Width := 1 to 3 do
   begin
-    Suffix := IntToStr(Counter);
-    Candidate := Copy(Base, 1, 8 - Length(Suffix)) + Suffix + Ext;
-    if not Taken(Candidate) then
-      Exit(Claim(Candidate));
+    Slots := 1;
+    for Counter := 1 to Width do
+      Slots := Slots * 16;
+    for Counter := 0 to Slots - 1 do
+    begin
+      Candidate := AtariNameWithIndex(Base, Hash + LongWord(Counter), Width) + Ext;
+      if not Taken(Candidate) then
+        Exit(Claim(Candidate));
+    end;
   end;
 
-  { Sto kolizji na jedną nazwę - dalej nie próbujemy. }
+  { 4096 nazw zajętych przez jeden wzorzec - dalej nie próbujemy. }
   Result := '';
 end;
 
@@ -789,6 +801,11 @@ begin
           ExtractFileName(AList[I]));
         if TargetName = '' then
           Exit(E_TOO_MANY_FILES);
+        { Przy skróconej nazwie po samym panelu nie da się poznać, który plik
+          jest który - zwłaszcza gdy indeks pochodzi ze skrótu. }
+        if not SameText(TargetName, ExtractFileName(AList[I])) then
+          LogLine(APackedFile, Format('nazwa: %s -> %s',
+            [ExtractFileName(AList[I]), TargetName]));
         TargetPath := CombineAtariPath(ParentPath, TargetName);
 
         Stream := TFileStream.Create(SourceName, fmOpenRead or fmShareDenyWrite);

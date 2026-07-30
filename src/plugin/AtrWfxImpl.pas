@@ -87,6 +87,16 @@ function FsDisconnectW(DisconnectRoot: PWideChar): Boolean; stdcall;
 procedure FsGetDefRootName(DefRootName: PAnsiChar; maxlen: Integer); stdcall;
 procedure FsSetDefaultParams(dps: pFsDefaultParamStruct); stdcall;
 
+{ Menedżer plików zgłasza tu początek i koniec operacji oraz katalog, w którym
+  ją rozpoczęto. To jedyne miejsce, z którego da się poznać, że kasowanie plików
+  w obrazie jest sprzątaniem przed usunięciem "katalogu" z korzenia wtyczki,
+  a nie decyzją użytkownika - same wywołania FsDeleteFile są w obu przypadkach
+  identyczne. }
+procedure FsStatusInfo(RemoteDir: PAnsiChar; InfoStartEnd,
+  InfoOperation: Integer); stdcall;
+procedure FsStatusInfoW(RemoteDir: PWideChar; InfoStartEnd,
+  InfoOperation: Integer); stdcall;
+
 { --- własne kolumny w panelu --- }
 function FsContentGetSupportedField(FieldIndex: Integer;
   FieldName, Units: PAnsiChar; maxlen: Integer): Integer; stdcall;
@@ -115,6 +125,9 @@ const
   ConfigEntryName = '_LISTA-OBRAZOW.TXT';
 
 type
+  { Wynik próby wypisania obrazu z listy. }
+  TRemoveResult = (rrRemoved, rrFromDirectory, rrError);
+
   { Rozłożona ścieżka WFX: nazwa obrazu i ścieżka wewnątrz niego. }
   TWfxPath = record
     Valid: Boolean;
@@ -143,6 +156,42 @@ var
   GLogProcW: TWfxLogProcW = nil;
   GLogProc: TWfxLogProc = nil;
   GIniPath: string = '';
+
+  { Kontekst trwającej operacji usuwania, zgłoszony przez FsStatusInfo.
+    GDeleteOpRoot to katalog, w którym menedżer rozpoczął operację. }
+  GDeleteOpActive: Boolean = False;
+  GDeleteOpRoot: string = '';
+
+{ --- pomocnicze: log kolejności wywołań -------------------------------------- }
+
+{ Ślad wywołań dopisywany do pliku obok listy obrazów. Włącza się przez samo
+  utworzenie tego pliku - tak samo jak AtrWcx.log we wtyczce pakującej. Służy do
+  sprawdzenia, co i w jakiej kolejności woła konkretny menedżer plików; bez
+  pliku nie kosztuje nic poza jednym FileExists. }
+function TracePath: string;
+begin
+  Result := ExtractFilePath(ResolveConfigPath) + 'AtrWfx.log';
+end;
+
+procedure Trace(const AText: string);
+var
+  F: TextFile;
+begin
+  if not FileExists(TracePath) then
+    Exit;
+  try
+    AssignFile(F, TracePath);
+    Append(F);
+    try
+      WriteLn(F, FormatDateTime('hh:nn:ss.zzz', Now), '  ', AText);
+    finally
+      CloseFile(F);
+    end;
+  except
+    on E: Exception do
+      { Log nie może przeszkodzić operacji. };
+  end;
+end;
 
 { --- pomocnicze: konfiguracja ------------------------------------------------ }
 
@@ -185,6 +234,13 @@ begin
       WriteLn(F, '#   - albo ścieżka do katalogu - wtedy pokazane zostaną');
       WriteLn(F, '#     wszystkie obrazy z tego katalogu');
       WriteLn(F, '# Wiersze zaczynające się od # są pomijane.');
+      WriteLn(F);
+      WriteLn(F, '# Nie musisz wpisywać ścieżek ręcznie: skopiuj (F5) plik .atr');
+      WriteLn(F, '# z drugiego panelu na korzeń wtyczki - ścieżka dopisze się');
+      WriteLn(F, '# sama, a plik zostanie na swoim miejscu.');
+      WriteLn(F, '# F8 na obrazie w korzeniu wypisuje go z tej listy (pliku na');
+      WriteLn(F, '# dysku to nie dotyczy). Obrazu pokazywanego przez wpis');
+      WriteLn(F, '# katalogowy tak nie wypiszesz - usuń wtedy wpis ręcznie.');
       WriteLn(F);
       WriteLn(F, '# Przykłady:');
       WriteLn(F, '# /Users/ja/Atari/obrazy');
@@ -235,7 +291,143 @@ begin
   Result := (Ext = '.atr') or (Ext = '.xfd');
 end;
 
+{ Dopisuje obraz do listy, jeśli jeszcze go tam nie ma. Ścieżkę zapisujemy tak,
+  jak ją dostaliśmy - plik zostaje na swoim miejscu, rejestrujemy tylko odnośnik. }
+function AppendImageToConfig(const AImageFile: string): Boolean;
+var
+  Config: TStringList;
+  I: Integer;
+  Line: string;
+begin
+  Result := False;
+  Config := TStringList.Create;
+  try
+    try
+      if FileExists(ResolveConfigPath) then
+        Config.LoadFromFile(ResolveConfigPath)
+      else
+        WriteConfigTemplate(ResolveConfigPath);
+
+      { Ta sama ścieżka dwa razy nic nie wnosi - powtórzone przeciągnięcie
+        tego samego obrazu ma być bez skutku, a nie błędem. }
+      for I := 0 to Config.Count - 1 do
+      begin
+        Line := Trim(Config[I]);
+        if (Line <> '') and (Line[1] <> '#') and SameText(Line, AImageFile) then
+          Exit(True);
+      end;
+
+      Config.Add(AImageFile);
+      Config.SaveToFile(ResolveConfigPath);
+      Result := True;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    Config.Free;
+  end;
+end;
+
 { Lista obrazów: nazwa widoczna w panelu -> plik na dysku. }
+{ Czy linia listy wskazuje dokładnie ten plik obrazu. Porównujemy też postać
+  rozwiniętą, bo wpis bywa relatywny - ale tylko po to, żeby trafić w więcej
+  przypadków; brak trafienia zawsze kończy się odmową, nigdy zgadywaniem. }
+function LinePointsAtImage(const ALine, AImageFile: string): Boolean;
+begin
+  Result := False;
+  { Wpis katalogowy nie jest kandydatem, choćby wyglądał podobnie. }
+  if DirectoryExists(ALine) then
+    Exit;
+  if not IsImageExtension(ALine) then
+    Exit;
+  Result := SameText(ALine, AImageFile) or
+    SameText(ExpandFileName(ALine), ExpandFileName(AImageFile));
+end;
+
+{ Czy obraz ma w liście własną linię, czyli czy da się go z niej wypisać.
+  Rozstrzyga, jak zachować się wobec sprzątania menedżera: przy własnym wpisie
+  potwierdzamy kasowania (nie ruszając plików), bo obraz zaraz zniknie z panelu;
+  bez własnego wpisu odmawiamy, bo nic się nie zmieni i użytkownik ma prawo to
+  zobaczyć. }
+function ImageHasOwnEntry(const AImageFile: string): Boolean;
+var
+  Config: TStringList;
+  I: Integer;
+  Line: string;
+begin
+  Result := False;
+  if not FileExists(ResolveConfigPath) then
+    Exit;
+  Config := TStringList.Create;
+  try
+    try
+      Config.LoadFromFile(ResolveConfigPath);
+      for I := 0 to Config.Count - 1 do
+      begin
+        Line := Trim(Config[I]);
+        if (Line = '') or (Line[1] = '#') then
+          Continue;
+        if LinePointsAtImage(Line, AImageFile) then
+          Exit(True);
+      end;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    Config.Free;
+  end;
+end;
+
+{ Wypisuje obraz z listy - ale WYŁĄCZNIE wtedy, gdy ma w niej własną linię
+  prowadzącą wprost do pliku. Wpis katalogowy obsługuje wiele obrazów naraz,
+  więc jego usunięcie zabrałoby z panelu także wszystkie pozostałe; taki wpis
+  zostaje nietknięty, a operacja się nie udaje. Plik na dysku nie jest ruszany
+  w żadnym przypadku.
+
+  Zwraca: rrRemoved - linia usunięta, rrFromDirectory - obraz pochodzi z wpisu
+  katalogowego (nic nie zmieniono), rrError - listy nie dało się zapisać. }
+function RemoveImageFromConfig(const AImageFile: string): TRemoveResult;
+var
+  Config: TStringList;
+  I: Integer;
+  Line: string;
+  Hit: Boolean;
+
+begin
+  Result := rrFromDirectory;
+  if not FileExists(ResolveConfigPath) then
+    Exit;
+  Config := TStringList.Create;
+  try
+    try
+      Config.LoadFromFile(ResolveConfigPath);
+      Hit := False;
+      for I := Config.Count - 1 downto 0 do
+      begin
+        Line := Trim(Config[I]);
+        if (Line = '') or (Line[1] = '#') then
+          Continue;
+        if LinePointsAtImage(Line, AImageFile) then
+        begin
+          Config.Delete(I);
+          Hit := True;
+        end;
+      end;
+      if not Hit then
+        Exit(rrFromDirectory);
+      Config.SaveToFile(ResolveConfigPath);
+      Result := rrRemoved;
+    except
+      on E: Exception do
+        Result := rrError;
+    end;
+  finally
+    Config.Free;
+  end;
+end;
+
 function LoadImageList: TStringList;
 var
   Config: TStringList;
@@ -318,13 +510,29 @@ end;
 { --- pomocnicze: ścieżki ---------------------------------------------------- }
 
 function WfxToAtariPath(const APath: string): string;
-var
-  I: Integer;
 begin
-  Result := APath;
-  for I := 1 to Length(Result) do
-    if Result[I] = '\' then
-      Result[I] := '/';
+  Result := StringReplace(APath, '\', '/', [rfReplaceAll]);
+end;
+
+{ Czy zgłoszona ścieżka to korzeń wtyczki - czyli lista obrazów. }
+function IsPluginRoot(const APath: string): Boolean;
+var
+  Rest: string;
+begin
+  Rest := WfxToAtariPath(APath);
+  while (Rest <> '') and (Rest[1] = '/') do
+    Delete(Rest, 1, 1);
+  while (Rest <> '') and (Rest[Length(Rest)] = '/') do
+    Delete(Rest, Length(Rest), 1);
+  Result := Rest = '';
+end;
+
+{ Trwa usuwanie rozpoczęte na liście obrazów. Wtedy kasowanie plików wewnątrz
+  obrazu nie jest decyzją użytkownika, tylko sprzątaniem menedżera przed
+  usunięciem pozycji, która w panelu wygląda na katalog. }
+function DeletingFromImageList: Boolean;
+begin
+  Result := GDeleteOpActive and IsPluginRoot(GDeleteOpRoot);
 end;
 
 function AtariToWfxPath(const APath: string): string;
@@ -544,6 +752,41 @@ procedure FsSetDefaultParams(dps: pFsDefaultParamStruct); stdcall;
 begin
   if dps <> nil then
     GIniPath := string(AnsiString(dps^.DefaultIniName));
+end;
+
+{ Zapamiętanie kontekstu operacji. Interesuje nas tylko usuwanie: katalog, w
+  którym menedżer je rozpoczął, rozstrzyga, czy kolejne FsDeleteFile są wyborem
+  użytkownika, czy sprzątaniem przed usunięciem obrazu z listy. }
+procedure DoStatusInfo(const ARemoteDir: string; AStartEnd, AOperation: Integer);
+begin
+  Trace(Format('FsStatusInfo  dir="%s" startEnd=%d operacja=%d',
+    [ARemoteDir, AStartEnd, AOperation]));
+  if AOperation <> FS_STATUS_OP_DELETE then
+    Exit;
+  if AStartEnd = FS_STATUS_START then
+  begin
+    GDeleteOpActive := True;
+    GDeleteOpRoot := ARemoteDir;
+    if IsPluginRoot(ARemoteDir) then
+      Trace('  usuwanie rozpoczęte na liście obrazów - tarcza włączona');
+  end
+  else
+  begin
+    GDeleteOpActive := False;
+    GDeleteOpRoot := '';
+  end;
+end;
+
+procedure FsStatusInfo(RemoteDir: PAnsiChar; InfoStartEnd,
+  InfoOperation: Integer); stdcall;
+begin
+  DoStatusInfo(string(AnsiString(RemoteDir)), InfoStartEnd, InfoOperation);
+end;
+
+procedure FsStatusInfoW(RemoteDir: PWideChar; InfoStartEnd,
+  InfoOperation: Integer); stdcall;
+begin
+  DoStatusInfo(string(WideString(RemoteDir)), InfoStartEnd, InfoOperation);
 end;
 
 function FsDisconnectW(DisconnectRoot: PWideChar): Boolean; stdcall;
@@ -778,6 +1021,21 @@ end;
 
 { --- kopiowanie z obrazu ---------------------------------------------------- }
 
+{ Czy ścieżka wskazuje pozycję wprost w korzeniu wtyczki (bez obrazu w środku).
+  Tam trafiają obrazy przeciągane z drugiego panelu. }
+function IsRootLevelTarget(const APath: string): Boolean;
+var
+  Rest: string;
+begin
+  Rest := WfxToAtariPath(APath);
+  while (Rest <> '') and (Rest[1] = '/') do
+    Delete(Rest, 1, 1);
+  while (Rest <> '') and (Rest[Length(Rest)] = '/') do
+    Delete(Rest, Length(Rest), 1);
+  Result := (Rest <> '') and (Pos('/', Rest) = 0) and
+    not SameText(Rest, ConfigEntryName);
+end;
+
 { Czy ścieżka wskazuje wirtualny plik z listą obrazów w korzeniu. }
 function IsConfigEntry(const APath: string): Boolean;
 var
@@ -885,7 +1143,7 @@ var
   Fs: TAtariFileSystem;
   Data: TBytes;
   Stream: TFileStream;
-  Parent, Name, Target: string;
+  Parent, Name, Target, Leaf: string;
   Entry: TAtariDirEntry;
   Age: TDateTime;
 begin
@@ -906,6 +1164,35 @@ begin
     end;
   end;
 
+  { Przeciągnięcie obrazu na korzeń wtyczki dopisuje go do listy. Plik zostaje
+    tam, gdzie był - rejestrujemy tylko ścieżkę, więc nie ma mowy o duplikowaniu
+    kilkunastu megabajtów. }
+  if IsRootLevelTarget(ARemote) then
+  begin
+    if not IsImageExtension(ALocal) then
+    begin
+      LogMessage(msgtype_importanterror,
+        'Do listy obrazów można dodać tylko pliki .atr i .xfd: ' +
+        ExtractFileName(ALocal));
+      Exit(FS_FILE_NOTSUPPORTED);
+    end;
+    { Przenoszenie nie ma tu sensu: nic nie kopiujemy, więc usunięcie pliku
+      źródłowego skasowałoby obraz. Lepiej odmówić niż zrobić coś innego, niż
+      użytkownik poprosił. }
+    if (ACopyFlags and FS_COPYFLAGS_MOVE) <> 0 then
+    begin
+      LogMessage(msgtype_importanterror,
+        'Obraz można do listy tylko skopiować (F5), nie przenieść (F6)');
+      Exit(FS_FILE_NOTSUPPORTED);
+    end;
+    if AppendImageToConfig(ExpandFileName(ALocal)) then
+    begin
+      LogMessage(msgtype_details, 'Dodano do listy obrazów: ' + ALocal);
+      Exit(FS_FILE_OK);
+    end;
+    Exit(FS_FILE_WRITEERROR);
+  end;
+
   Parsed := ParsePath(ARemote);
   if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
     Exit(FS_FILE_NOTFOUND);
@@ -918,7 +1205,15 @@ begin
         plików obrazu. }
       if not SplitPathParent(Parsed.AtariPath, Parent, Name) then
         Exit(FS_FILE_WRITEERROR);
-      Target := CombineAtariPath(Parent, Fs.MakeValidName(Name));
+      Leaf := Fs.MakeValidName(Name);
+      Target := CombineAtariPath(Parent, Leaf);
+
+      { Nazwa 8.3 jest czystą funkcją nazwy z dysku, więc powtórne skopiowanie
+        tego samego pliku trafia w ten sam plik w obrazie - pytanie o nadpisanie
+        dotyczy właściwej rzeczy. Ale po samej nazwie nie zawsze widać, z czego
+        powstała (indeks ze skrótu), więc mówimy to wprost w logu menedżera. }
+      if not SameText(Leaf, Name) then
+        LogMessage(msgtype_details, Format('nazwa: %s -> %s', [Name, Leaf]));
 
       if Fs.FindEntry(Target, Entry) and
         ((ACopyFlags and FS_COPYFLAGS_OVERWRITE) = 0) then
@@ -1088,12 +1383,40 @@ var
   Entry: TAtariDirEntry;
 begin
   Result := False;
+  Trace('FsDeleteFile  ' + ARemote);
   { Lista obrazów jest konfiguracją, nie plikiem do usunięcia z panelu. }
   if IsConfigEntry(ARemote) then
     Exit;
   Parsed := ParsePath(ARemote);
   if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
     Exit;
+
+  { Tarcza: usuwanie rozpoczęte na liście obrazów, a cel leży wewnątrz obrazu.
+    Menedżer nie ma w API rekurencyjnego usuwania, więc przed usunięciem
+    pozycji, która w panelu wygląda na katalog, kasuje jej zawartość plik po
+    pliku. Bez tej odmowy F8 na obrazie czyściłby dyskietkę do zera, razem
+    z DOS-em - zmierzone w Double Commanderze. Kasowanie plików, które
+    użytkownik naprawdę wybrał, przychodzi z operacją rozpoczętą w obrazie
+    i przechodzi tędy bez przeszkód. }
+  if DeletingFromImageList then
+  begin
+    { Pliku nie ruszamy w żadnym wariancie. Różni się tylko odpowiedź:
+
+      - obraz ma własny wpis -> potwierdzamy. Menedżer po tych kasowaniach
+        zawoła FsRemoveDir, my wypiszemy obraz z listy i zniknie on z panelu,
+        więc nikt nie zobaczy stanu, który by tej odpowiedzi przeczył. Odmowa
+        dawała tu okno błędu na każdy plik osobno - przy kilkunastu plikach
+        gest zamieniał się w klikanie "pomiń wszystkie";
+      - obraz pochodzi z wpisu katalogowego -> odmawiamy, bo końcowe
+        FsRemoveDir też odmówi i nic się nie zmieni. Wtedy komunikat jest
+        uczciwą informacją, a nie hałasem. }
+    Result := ImageHasOwnEntry(Parsed.ImageFile);
+    if Result then
+      Trace('  pominięte (obraz idzie do wypisania z listy): ' + Parsed.AtariPath)
+    else
+      Trace('  ODMOWA: obraz bez własnego wpisu, nic się nie zmieni');
+    Exit;
+  end;
   if not OpenImage(Parsed, Fs) then
     Exit;
   try
@@ -1132,9 +1455,69 @@ var
   Fs: TAtariFileSystem;
 begin
   Result := False;
+  Trace('FsRemoveDir   ' + ARemote);
   Parsed := ParsePath(ARemote);
+
+  { Obraz w korzeniu: pozycja listy, która w panelu wygląda na katalog. Wypisać
+    ją z listy wolno tylko wtedy, gdy menedżer zgłosił przez FsStatusInfo, że
+    usuwanie rozpoczęto właśnie na liście - bo tylko wtedy tarcza w DoDeleteFile
+    była aktywna i zawartość dyskietki jest nietknięta. Menedżer, który
+    FsStatusInfo nie woła, dostaje odmowę: lepiej brak wygody niż pusty obraz. }
+  if Parsed.Valid and not Parsed.IsRoot and (Parsed.AtariPath = '') then
+  begin
+    if not DeletingFromImageList then
+    begin
+      Trace('  ODMOWA: brak sygnału FsStatusInfo o usuwaniu z listy');
+      LogMessage(msgtype_importanterror,
+        'Ten menedżer plików nie zgłasza początku operacji usuwania, więc ' +
+        'obrazu nie da się bezpiecznie wypisać z listy. Usuń wpis edytując ' +
+        ConfigEntryName + ' (F4).');
+      Exit;
+    end;
+    case RemoveImageFromConfig(Parsed.ImageFile) of
+      rrRemoved:
+        begin
+          Trace('  wypisano z listy: ' + Parsed.ImageFile);
+          LogMessage(msgtype_details,
+            'Wypisano z listy obrazów (plik na dysku i jego zawartość ' +
+            'nietknięte): ' + Parsed.ImageFile);
+          Result := True;
+        end;
+      rrFromDirectory:
+        begin
+          Trace('  ODMOWA: obraz pochodzi z wpisu katalogowego');
+          LogMessage(msgtype_importanterror,
+            'Ten obraz nie ma własnego wpisu - pokazuje go wpis katalogowy, ' +
+            'obsługujący także inne obrazy. Nic nie zmieniono; usuń wpis ' +
+            'katalogowy ręcznie w ' + ConfigEntryName + ', jeśli tego chcesz.');
+        end;
+      rrError:
+        LogMessage(msgtype_importanterror,
+          'Nie udało się zapisać listy obrazów: ' + ResolveConfigPath);
+    end;
+    Exit;
+  end;
+
   if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
     Exit;
+
+  { Podkatalog wewnątrz obrazu, ale w trakcie usuwania rozpoczętego na liście:
+    menedżer schodzi w głąb drzewa, więc trafia i tutaj. Tak samo jak przy
+    plikach - nie ruszamy niczego, a odpowiadamy tak, żeby nie mnożyć okien
+    błędu, gdy obraz i tak zniknie z listy. }
+  if DeletingFromImageList then
+  begin
+    Result := ImageHasOwnEntry(Parsed.ImageFile);
+    if Result then
+      Trace('  pominięty podkatalog (obraz idzie do wypisania): ' +
+        Parsed.AtariPath)
+    else
+      Trace('  ODMOWA podkatalogu: obraz bez własnego wpisu');
+    Exit;
+  end;
+
+  { Zwykły katalog wewnątrz obrazu. Nie usuwamy rekurencyjnie - menedżer sam
+    kasuje zawartość, co użytkownik potwierdził w DC. }
   if not OpenImage(Parsed, Fs) then
     Exit;
   try

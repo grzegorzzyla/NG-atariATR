@@ -8,7 +8,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'wfx-*', 'wcx-*']
   pull_request:
   workflow_dispatch:
 
@@ -35,9 +35,16 @@ jobs:
         run: |
           ./build/build.sh
           ./build/build-wcx-native.sh
+          ./build/build-wfx-native.sh
 
-      - name: Wtyczka odnajdywalna dynamicznie
-        run: ./bin/wcx-loadcheck bin/AtrWcx.wcx
+      - name: Wtyczki odnajdywalne dynamicznie
+        run: |
+          ./bin/atrtool create /tmp/loadcheck.atr sd
+          ./bin/atrtool format /tmp/loadcheck.atr mydos
+          echo 'loadcheck' >/tmp/loadcheck.txt
+          ./bin/atrtool add /tmp/loadcheck.atr /tmp/loadcheck.txt LOAD.TXT
+          ./bin/wcx-loadcheck bin/AtrWcx.wcx /tmp/loadcheck.atr
+          ./bin/wfx-loadcheck bin/AtrWfx.wfx /tmp/loadcheck.atr
 
       - name: Testy
         run: ./tests/run-tests.sh "$(mktemp -d)"
@@ -50,3 +57,70 @@ jobs:
           ./tools/fetch-dos-images.sh
           ./tests/make-boot-images.sh
           ./tests/run-tests.sh "$(mktemp -d)"
+
+  # Binarki Windows do sprawdzenia w Total Commanderze bez robienia wydania.
+  # Wydanie buduje osobny workflow na tagu; tu chodzi o pobranie .wcx64/.wfx64
+  # z gałęzi roboczej.
+  windows:
+    name: windows-latest (artefakty)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free Pascal (przez Lazarusa z Chocolatey)
+        shell: pwsh
+        run: |
+          choco install lazarus -y --no-progress
+          $fpc = Get-ChildItem -Path 'C:\lazarus\fpc' -Recurse -Filter 'fpc.exe' |
+                 Select-Object -First 1
+          if (-not $fpc) { throw 'Nie znalazłem fpc.exe' }
+          Add-Content $env:GITHUB_PATH $fpc.DirectoryName
+
+      - name: atrtool i obie wtyczki 64-bit
+        run: |
+          mkdir -p bin out units/win64 units/win64-cli
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -FUunits/win64-cli -FEbin \
+              -oatrtool.exe src/cli/atrtool.dpr
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin -FUunits/win64 \
+              -FEbin -oAtrWcx.wcx64 src/plugin/AtrWcx.lpr
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin -FUunits/win64 \
+              -FEbin -oAtrWfx.wfx64 src/plugin/AtrWfx.lpr
+          cp bin/atrtool.exe bin/AtrWcx.wcx64 bin/AtrWfx.wfx64 out/
+
+      - name: Wtyczki odnajdywalne dynamicznie
+        run: |
+          mkdir -p units/win64-check
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/plugin -FUunits/win64-check -FEbin \
+              -owcx-loadcheck.exe tests/wcx-loadcheck.lpr
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/plugin -FUunits/win64-check -FEbin \
+              -owfx-loadcheck.exe tests/wfx-loadcheck.lpr
+          ./bin/atrtool.exe create loadcheck.atr sd
+          ./bin/atrtool.exe format loadcheck.atr mydos
+          echo 'loadcheck' >loadcheck.txt
+          ./bin/atrtool.exe add loadcheck.atr loadcheck.txt LOAD.TXT
+          ./bin/wcx-loadcheck.exe bin/AtrWcx.wcx64 loadcheck.atr
+          ./bin/wfx-loadcheck.exe bin/AtrWfx.wfx64 loadcheck.atr
+
+      - name: Testy wtyczek
+        run: |
+          mkdir -p units/win64-harness test-images
+          fpc -Mdelphi -Sh -O2 -vew -Fusrc/core -Fusrc/plugin \
+              -FUunits/win64-harness -FEbin -owfx-harness.exe tests/wfx-harness.lpr
+          ./bin/atrtool.exe create test-images/mydos-win.atr 16m
+          ./bin/atrtool.exe format test-images/mydos-win.atr mydos
+          # Harness potrzebuje obrazu z zawartością: sprawdza między innymi, czy
+          # sprzątanie menedżera przed usunięciem obrazu z listy jej nie rusza.
+          echo 'readme' >readme.txt
+          ./bin/atrtool.exe add test-images/mydos-win.atr readme.txt README.TXT
+          ./bin/atrtool.exe mkdir test-images/mydos-win.atr TESTDIR
+          ./bin/atrtool.exe add test-images/mydos-win.atr readme.txt TESTDIR/INSIDE.TXT
+          ATRWFX_CONFIG="$PWD/wfx-images.txt" ./bin/wfx-harness.exe \
+              test-images/mydos-win.atr
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: out/

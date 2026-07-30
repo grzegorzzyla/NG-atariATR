@@ -123,6 +123,500 @@ begin
   end;
 end;
 
+{ Lokalna kopia pliku - żeby nie poszerzać publicznego API wtyczki na potrzeby
+  testu. }
+procedure CopyImageFile(const ASource, ATarget: string);
+var
+  Src, Dst: TFileStream;
+begin
+  Src := TFileStream.Create(ASource, fmOpenRead or fmShareDenyWrite);
+  try
+    Dst := TFileStream.Create(ATarget, fmCreate);
+    try
+      Dst.CopyFrom(Src, Src.Size);
+    finally
+      Dst.Free;
+    end;
+  finally
+    Src.Free;
+  end;
+end;
+
+{ Rejestrowanie obrazów przez skopiowanie ich na korzeń wtyczki, oraz - co
+  ważniejsze - granice wypisywania z listy. Wpis katalogowy pokazuje wiele
+  obrazów naraz, więc F8 na jednym z nich nie może go ruszyć. }
+procedure TestImageRegistration(const AImage: string);
+var
+  ConfigPath, DirEntry, Copy1, Copy2, NotImage: string;
+  Config: TStringList;
+  Entries: TStringList;
+  Res: Integer;
+  Size: Int64;
+  Attr: Integer;
+
+  function ConfigLines: TStringList;
+  begin
+    Result := TStringList.Create;
+    if FileExists(ConfigPath) then
+      Result.LoadFromFile(ConfigPath);
+  end;
+
+  function CountRealEntries: Integer;
+  var
+    L: TStringList;
+    I: Integer;
+    Line: string;
+  begin
+    Result := 0;
+    L := ConfigLines;
+    try
+      for I := 0 to L.Count - 1 do
+      begin
+        Line := Trim(L[I]);
+        if (Line <> '') and (Line[1] <> '#') then
+          Inc(Result);
+      end;
+    finally
+      L.Free;
+    end;
+  end;
+
+  function ConfigHasLine(const AWanted: string): Boolean;
+  var
+    L: TStringList;
+    I: Integer;
+  begin
+    Result := False;
+    L := ConfigLines;
+    try
+      for I := 0 to L.Count - 1 do
+        if SameText(Trim(L[I]), AWanted) then
+          Exit(True);
+    finally
+      L.Free;
+    end;
+  end;
+
+  procedure ResetConfig(const AContent: string);
+  begin
+    Config := TStringList.Create;
+    try
+      Config.Add('# lista na potrzeby testu');
+      if AContent <> '' then
+        Config.Add(AContent);
+      Config.SaveToFile(ConfigPath);
+    finally
+      Config.Free;
+    end;
+  end;
+
+begin
+  WriteLn;
+  WriteLn('== Rejestrowanie obrazów na liście: ', ExtractFileName(AImage));
+  ConfigPath := ResolveConfigPath;
+
+  { --- Kopiowanie obrazu na korzeń dopisuje ścieżkę --- }
+  ResetConfig('');
+  Res := FsPutFileW(PWideChar(WideString(AImage)),
+    PWideChar(WideString('\' + ExtractFileName(AImage))), 0);
+  Check(Res = FS_FILE_OK, Format('kopia obrazu na korzeń zwraca OK (%d)', [Res]));
+  Check(ConfigHasLine(AImage), 'ścieżka obrazu trafiła do listy');
+  Check(FileExists(AImage), 'plik źródłowy został na swoim miejscu');
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\', Entries), 'korzeń daje się wylistować po dopisaniu');
+    Check(HasEntry(Entries, ExtractFileName(AImage), Size, Attr),
+      'dopisany obraz widać w korzeniu');
+  finally
+    Entries.Free;
+  end;
+
+  { --- Powtórka nie dubluje wpisu --- }
+  Res := FsPutFileW(PWideChar(WideString(AImage)),
+    PWideChar(WideString('\' + ExtractFileName(AImage))), 0);
+  Check(Res = FS_FILE_OK, 'powtórne dopisanie tego samego obrazu zwraca OK');
+  Check(CountRealEntries = 1, Format('lista ma nadal 1 wpis (%d)',
+    [CountRealEntries]));
+
+  { --- Co nie jest obrazem, na listę nie wchodzi --- }
+  NotImage := ChangeFileExt(ConfigPath, '.nieobraz.txt');
+  Config := TStringList.Create;
+  try
+    Config.Add('to nie jest obraz dyskietki');
+    Config.SaveToFile(NotImage);
+  finally
+    Config.Free;
+  end;
+  Res := FsPutFileW(PWideChar(WideString(NotImage)),
+    PWideChar(WideString('\' + ExtractFileName(NotImage))), 0);
+  Check(Res = FS_FILE_NOTSUPPORTED,
+    Format('plik nie-obraz odrzucony (%d)', [Res]));
+  Check(CountRealEntries = 1, 'lista bez zmian po odrzuceniu');
+
+  { --- Przenoszenie odmawia, bo nic nie kopiujemy: plik musi przeżyć --- }
+  Res := FsPutFileW(PWideChar(WideString(AImage)),
+    PWideChar(WideString('\' + ExtractFileName(AImage))), FS_COPYFLAGS_MOVE);
+  Check(Res = FS_FILE_NOTSUPPORTED,
+    Format('przeniesienie obrazu na listę odmówione (%d)', [Res]));
+  Check(FileExists(AImage), 'obraz NIE został usunięty przy odmowie przeniesienia');
+
+  { --- F8 na obrazie w korzeniu musi ODMAWIAĆ ---
+    Nie dlatego, że wypisanie z listy byłoby złe samo w sobie, ale dlatego, że
+    menedżer plików przed usunięciem katalogu kasuje jego zawartość: ten gest
+    wyczyściłby dyskietkę. Odmowa to jedyne bezpieczne zachowanie. }
+  Check(not FsRemoveDirW(PWideChar(WideString('\' + ExtractFileName(AImage)))),
+    'F8 na obrazie w korzeniu odmawia (chroni zawartość dyskietki)');
+  Check(ConfigHasLine(AImage), 'wpis w liście nietknięty po odmowie');
+  Check(FileExists(AImage), 'plik .atr na dysku nietknięty');
+
+  { --- Sedno: obraz pokazywany przez wpis katalogowy --- }
+  DirEntry := IncludeTrailingPathDelimiter(ExtractFilePath(ConfigPath)) +
+    'katalog-testowy';
+  ForceDirectories(DirEntry);
+  Copy1 := IncludeTrailingPathDelimiter(DirEntry) + 'pierwszy.atr';
+  Copy2 := IncludeTrailingPathDelimiter(DirEntry) + 'drugi.atr';
+  CopyImageFile(AImage, Copy1);
+  CopyImageFile(AImage, Copy2);
+  ResetConfig(DirEntry);
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\', Entries), 'korzeń z wpisu katalogowego daje się wylistować');
+    Check(HasEntry(Entries, 'pierwszy.atr', Size, Attr) and
+      HasEntry(Entries, 'drugi.atr', Size, Attr),
+      'oba obrazy z katalogu widać w korzeniu');
+  finally
+    Entries.Free;
+  end;
+
+  { Obraz bez własnego wpisu: tu odmowa jest na miejscu, bo nic się nie zmieni.
+    Dotyczy to także kasowań w środku - użytkownik ma prawo zobaczyć, że
+    operacja się nie udała. }
+  FsStatusInfoW(PWideChar(WideString('\')), FS_STATUS_START,
+    FS_STATUS_OP_DELETE);
+  Check(not FsDeleteFileW(PWideChar(WideString('\pierwszy.atr\DOS.SYS'))),
+    'kasowanie w obrazie bez własnego wpisu ODMAWIA (nic się nie zmieni)');
+  Check(not FsRemoveDirW(PWideChar(WideString('\pierwszy.atr'))),
+    'F8 na obrazie z wpisu katalogowego też odmawia');
+  FsStatusInfoW(PWideChar(WideString('\')), FS_STATUS_END, FS_STATUS_OP_DELETE);
+  Check(ConfigHasLine(DirEntry),
+    'wpis katalogowy nadal w liście - cała ścieżka ocalała');
+  Check(CountRealEntries = 1, 'lista ma nadal dokładnie 1 wpis');
+  Check(FileExists(Copy1) and FileExists(Copy2),
+    'oba pliki .atr na dysku nietknięte');
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\', Entries), 'korzeń nadal działa po odmowie');
+    Check(HasEntry(Entries, 'pierwszy.atr', Size, Attr) and
+      HasEntry(Entries, 'drugi.atr', Size, Attr),
+      'oba obrazy nadal widoczne po odmowie');
+  finally
+    Entries.Free;
+  end;
+
+  DeleteFile(Copy1);
+  DeleteFile(Copy2);
+  RemoveDir(DirEntry);
+  DeleteFile(NotImage);
+end;
+
+
+{ Symulacja tego, co robi menedżer plików przy F8 na obrazie w korzeniu:
+  zgłasza początek usuwania, listuje "katalog", kasuje jego zawartość plik po
+  pliku, na koniec woła FsRemoveDir. Wcześniejszy harness wołał funkcje wprost
+  i tej sekwencji nie odtwarzał - dlatego nie wyłapał, że taki gest czyści
+  dyskietkę do zera. }
+procedure TestManagerRecursion(const AImage: string);
+var
+  Before, After: TStringList;
+  I, Confirmed: Integer;
+  HasSubdir: Boolean;
+  Name, Path: string;
+  Removed: Boolean;
+
+  procedure SetConfigTo(const AEntry: string);
+  var
+    L: TStringList;
+  begin
+    L := TStringList.Create;
+    try
+      L.Add('# lista na potrzeby testu');
+      L.Add(AEntry);
+      L.SaveToFile(ResolveConfigPath);
+    finally
+      L.Free;
+    end;
+  end;
+
+  function ConfigHasImage: Boolean;
+  var
+    L: TStringList;
+    J: Integer;
+  begin
+    Result := False;
+    L := TStringList.Create;
+    try
+      L.LoadFromFile(ResolveConfigPath);
+      for J := 0 to L.Count - 1 do
+        if SameText(Trim(L[J]), AImage) then
+          Exit(True);
+    finally
+      L.Free;
+    end;
+  end;
+
+begin
+  WriteLn;
+  WriteLn('== Rekurencja menedżera na obrazie w korzeniu: ',
+    ExtractFileName(AImage));
+  Name := ExtractFileName(AImage);
+  SetConfigTo(AImage);
+
+  Before := TStringList.Create;
+  After := TStringList.Create;
+  try
+    Check(ListDir('\' + Name, Before), 'wnętrze obrazu daje się wylistować');
+    Check(Before.Count > 0, Format('obraz ma zawartość do ochrony (%d pozycji)',
+      [Before.Count]));
+    HasSubdir := False;
+    for I := 0 to Before.Count - 1 do
+      if Pos('TESTDIR|', Before[I]) = 1 then
+        HasSubdir := True;
+
+    { Menedżer zgłasza: usuwam, operacja zaczyna się w korzeniu wtyczki. }
+    FsStatusInfoW(PWideChar(WideString('\')), FS_STATUS_START,
+      FS_STATUS_OP_DELETE);
+
+    { Kasowania mają być POTWIERDZONE, choć nic nie ruszają: obraz ma własny
+      wpis, więc zaraz zniknie z panelu. Odmowa dawała okno błędu na każdy plik
+      osobno - użytkownik zgłosił to z DC jako "klikanie pomiń wszystkie". }
+    Confirmed := 0;
+    for I := 0 to Before.Count - 1 do
+    begin
+      Path := '\' + Name + '\' + Copy(Before[I], 1, Pos('|', Before[I]) - 1);
+      if FsDeleteFileW(PWideChar(WideString(Path))) then
+        Inc(Confirmed);
+    end;
+    Check(Confirmed = Before.Count,
+      Format('kasowania potwierdzone bez ruszania plików (%d z %d)',
+        [Confirmed, Before.Count]));
+
+    { Menedżer schodzi też w podkatalogi - one nie mogą sypać okienkami. }
+    Check(FsRemoveDirW(PWideChar(WideString('\' + Name + '\TESTDIR'))) or
+      not HasSubdir, 'podkatalog w obrazie też pominięty bez błędu');
+
+    Removed := FsRemoveDirW(PWideChar(WideString('\' + Name)));
+    Check(Removed, 'FsRemoveDir wypisuje obraz z listy');
+    Check(not ConfigHasImage, 'wpis zniknął z listy');
+
+    FsStatusInfoW(PWideChar(WideString('\')), FS_STATUS_END,
+      FS_STATUS_OP_DELETE);
+
+    { Sedno: zawartość dyskietki musi być nietknięta. }
+    Check(FileExists(AImage), 'plik .atr na dysku istnieje');
+    SetConfigTo(AImage);
+    Check(ListDir('\' + Name, After), 'obraz nadal daje się wylistować');
+    Check(After.Count = Before.Count,
+      Format('zawartość obrazu NIETKNIĘTA (%d pozycji, było %d)',
+        [After.Count, Before.Count]));
+  finally
+    Before.Free;
+    After.Free;
+  end;
+end;
+
+{ Kontrola, czy tarcza nie jest za szeroka: usuwanie rozpoczęte WEWNĄTRZ obrazu
+  musi działać dalej - to zachowanie użytkownik potwierdził w DC. }
+procedure TestDeleteInsideImage(const AImage: string);
+var
+  Name: string;
+  Entries: TStringList;
+  Size: Int64;
+  Attr: Integer;
+  L: TStringList;
+begin
+  WriteLn;
+  WriteLn('== Usuwanie rozpoczęte wewnątrz obrazu: ', ExtractFileName(AImage));
+  Name := ExtractFileName(AImage);
+  L := TStringList.Create;
+  try
+    L.Add(AImage);
+    L.SaveToFile(ResolveConfigPath);
+  finally
+    L.Free;
+  end;
+
+  { Plik do usunięcia zakładamy tak, jak robi to panel. }
+  Check(FsPutFileW(PWideChar(WideString(ParamStr(0))),
+    PWideChar(WideString('\' + Name + '\DOKASA.TXT')), 0) = FS_FILE_OK,
+    'plik testowy wgrany do obrazu');
+
+  { Menedżer zgłasza usuwanie rozpoczęte w obrazie - tarcza nie może zadziałać. }
+  FsStatusInfoW(PWideChar(WideString('\' + Name)), FS_STATUS_START,
+    FS_STATUS_OP_DELETE);
+  Check(FsDeleteFileW(PWideChar(WideString('\' + Name + '\DOKASA.TXT'))),
+    'usunięcie pliku wybranego przez użytkownika DZIAŁA');
+  FsStatusInfoW(PWideChar(WideString('\' + Name)), FS_STATUS_END,
+    FS_STATUS_OP_DELETE);
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\' + Name, Entries), 'obraz daje się wylistować po usunięciu');
+    Check(not HasEntry(Entries, 'DOKASA.TXT', Size, Attr),
+      'usuniętego pliku już nie ma');
+  finally
+    Entries.Free;
+  end;
+
+  { Bez żadnego sygnału FsStatusInfo obraz w korzeniu musi odmówić - to jedyny
+    bezpieczny domyślny stan dla menedżera, który kontekstu nie zgłasza. }
+  Check(not FsRemoveDirW(PWideChar(WideString('\' + Name))),
+    'bez sygnału FsStatusInfo wypisanie z listy odmawia');
+end;
+
+{ Kopiowanie serii plików - sedno zgłoszenia z Double Commandera. Nazwy typu
+  zmienne_01.wav skracały się wszystkie do ZMIENNE0.WAV, więc menedżer pytał
+  o nadpisanie przy każdym kolejnym pliku. Osiemnaście plików, a nie pięć, żeby
+  przekroczyć granicę szesnastu wariantów indeksu. }
+procedure TestNameSeries(const AImage: string);
+var
+  Name, Dir, HostFile, Target: string;
+  I, Ok, Exists: Integer;
+  Res: Integer;
+  Entries: TStringList;
+  Size: Int64;
+  Attr: Integer;
+  L: TStringList;
+  Distinct: TStringList;
+
+  function HostPath(const AFileName: string): string;
+  begin
+    Result := IncludeTrailingPathDelimiter(Dir) + AFileName;
+  end;
+
+  procedure MakeHostFile(const AFileName: string);
+  var
+    F: TStringList;
+  begin
+    F := TStringList.Create;
+    try
+      F.Add('dane ' + AFileName);
+      F.SaveToFile(HostPath(AFileName));
+    finally
+      F.Free;
+    end;
+  end;
+
+begin
+  WriteLn;
+  WriteLn('== Kopiowanie serii plików: ', ExtractFileName(AImage));
+  Name := ExtractFileName(AImage);
+  Dir := IncludeTrailingPathDelimiter(ExtractFilePath(ResolveConfigPath)) +
+    'seria';
+  ForceDirectories(Dir);
+
+  L := TStringList.Create;
+  try
+    L.Add(AImage);
+    L.SaveToFile(ResolveConfigPath);
+  finally
+    L.Free;
+  end;
+
+  { Menedżer woła FsPutFile raz na plik - dokładnie tak jak przy F5 na panelu. }
+  Ok := 0;
+  Exists := 0;
+  for I := 1 to 18 do
+  begin
+    HostFile := Format('zmienne_%.2d.wav', [I]);
+    MakeHostFile(HostFile);
+    Res := FsPutFileW(PWideChar(WideString(HostPath(HostFile))),
+      PWideChar(WideString('\' + Name + '\' + HostFile)), 0);
+    if Res = FS_FILE_OK then
+      Inc(Ok)
+    else if Res = FS_FILE_EXISTS then
+      Inc(Exists);
+  end;
+  Check(Ok = 18, Format('wszystkie 18 plików serii wgrane (%d)', [Ok]));
+  Check(Exists = 0,
+    Format('ANI JEDNEGO pytania o nadpisanie (%d)', [Exists]));
+
+  Entries := TStringList.Create;
+  Distinct := TStringList.Create;
+  try
+    Distinct.Sorted := True;
+    Distinct.Duplicates := dupIgnore;
+    Check(ListDir('\' + Name, Entries), 'obraz daje się wylistować');
+    for I := 0 to Entries.Count - 1 do
+      Distinct.Add(Copy(Entries[I], 1, Pos('|', Entries[I]) - 1));
+    Check(Distinct.Count >= 18,
+      Format('w obrazie jest 18 różnych nazw (%d)', [Distinct.Count]));
+
+    { Numeracja ma się zgadzać ze źródłem - to jest cała wartość tej zmiany. }
+    Check(HasEntry(Entries, 'ZMIENN01.WAV', Size, Attr) and
+      HasEntry(Entries, 'ZMIENN02.WAV', Size, Attr) and
+      HasEntry(Entries, 'ZMIENN18.WAV', Size, Attr),
+      'numery zgodne ze źródłem: ZMIENN01, ZMIENN02, ZMIENN18');
+  finally
+    Distinct.Free;
+    Entries.Free;
+  end;
+
+  { Powtórne skopiowanie tego samego pliku musi trafić w ten sam plik w obrazie,
+    czyli spytać o nadpisanie - a nie zrobić kolejnej kopii pod nowym numerem. }
+  Res := FsPutFileW(PWideChar(WideString(HostPath('zmienne_01.wav'))),
+    PWideChar(WideString('\' + Name + '\zmienne_01.wav')), 0);
+  Check(Res = FS_FILE_EXISTS,
+    Format('powtórka tego samego pliku pyta o nadpisanie (%d)', [Res]));
+
+  { Nadpisanie po zgodzie użytkownika działa. }
+  Res := FsPutFileW(PWideChar(WideString(HostPath('zmienne_01.wav'))),
+    PWideChar(WideString('\' + Name + '\zmienne_01.wav')),
+    FS_COPYFLAGS_OVERWRITE);
+  Check(Res = FS_FILE_OK, Format('nadpisanie po zgodzie działa (%d)', [Res]));
+
+  { Para .wav/.tap o tej samej bazie ma dostać ten sam indeks - inaczej pliki,
+    które na dysku idą w parach, rozjechałyby się w obrazie. }
+  MakeHostFile('zmienne_07.tap');
+  Res := FsPutFileW(PWideChar(WideString(HostPath('zmienne_07.tap'))),
+    PWideChar(WideString('\' + Name + '\zmienne_07.tap')), 0);
+  Check(Res = FS_FILE_OK, 'plik .tap z pary wgrany');
+  Entries := TStringList.Create;
+  try
+    ListDir('\' + Name, Entries);
+    Check(HasEntry(Entries, 'ZMIENN07.TAP', Size, Attr),
+      'para trzyma się razem: ZMIENN07.WAV i ZMIENN07.TAP');
+  finally
+    Entries.Free;
+  end;
+
+  { Nazwy różniące się dopiero za ósmym znakiem, bez cyfr: indeksu nie da się
+    wziąć z nazwy, więc bierzemy go ze skrótu. Muszą wyjść różne pliki i - co
+    ważniejsze - to samo przypisanie za każdym razem. }
+  MakeHostFile('bardzo dluga nazwa pliku.dokument');
+  MakeHostFile('bardzo dluga nazwa pliku bo czemu nie.dokument');
+  Check(FsPutFileW(PWideChar(WideString(
+      HostPath('bardzo dluga nazwa pliku.dokument'))),
+    PWideChar(WideString('\' + Name +
+      '\bardzo dluga nazwa pliku.dokument')), 0) = FS_FILE_OK,
+    'pierwsza długa nazwa bez cyfr wgrana');
+  Check(FsPutFileW(PWideChar(WideString(
+      HostPath('bardzo dluga nazwa pliku bo czemu nie.dokument'))),
+    PWideChar(WideString('\' + Name +
+      '\bardzo dluga nazwa pliku bo czemu nie.dokument')), 0) = FS_FILE_OK,
+    'druga długa nazwa bez cyfr wgrana BEZ pytania (inny indeks)');
+
+  { Determinizm: ta druga nazwa skopiowana ponownie musi trafić w siebie. }
+  Res := FsPutFileW(PWideChar(WideString(
+      HostPath('bardzo dluga nazwa pliku bo czemu nie.dokument'))),
+    PWideChar(WideString('\' + Name +
+      '\bardzo dluga nazwa pliku bo czemu nie.dokument')), 0);
+  Check(Res = FS_FILE_EXISTS,
+    'powtórka długiej nazwy trafia w SWÓJ plik, nie w sąsiada');
+end;
+
 procedure RunScenario(const AImageFile: string);
 var
   Entries: TStringList;
@@ -312,6 +806,12 @@ begin
 
   for I := 1 to ParamCount do
     RunScenario(ExpandFileName(ParamStr(I)));
+
+  { Rejestrowanie listy sprawdzamy raz - nie zależy od systemu plików obrazu. }
+  TestImageRegistration(ExpandFileName(ParamStr(1)));
+  TestManagerRecursion(ExpandFileName(ParamStr(1)));
+  TestDeleteInsideImage(ExpandFileName(ParamStr(1)));
+  TestNameSeries(ExpandFileName(ParamStr(1)));
 
   WriteLn;
   WriteLn(Format('Sprawdzeń: %d, niepowodzeń: %d', [Checks, Failures]));

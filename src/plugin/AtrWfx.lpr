@@ -61,6 +61,8 @@ exports
   FsDisconnectW name '_FsDisconnectW',
   FsGetDefRootName name '_FsGetDefRootName',
   FsSetDefaultParams name '_FsSetDefaultParams',
+  FsStatusInfo name '_FsStatusInfo',
+  FsStatusInfoW name '_FsStatusInfoW',
   FsContentGetSupportedField name '_FsContentGetSupportedField',
   FsContentGetValue name '_FsContentGetValue',
   FsContentGetValueW name '_FsContentGetValueW';
@@ -94,6 +96,8 @@ exports
   FsDisconnectW,
   FsGetDefRootName,
   FsSetDefaultParams,
+  FsStatusInfo,
+  FsStatusInfoW,
   FsContentGetSupportedField,
   FsContentGetValue,
   FsContentGetValueW;
