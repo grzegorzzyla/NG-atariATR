@@ -39,9 +39,11 @@ jobs:
 
       - name: Wtyczki odnajdywalne dynamicznie
         run: |
-          ./bin/wcx-loadcheck bin/AtrWcx.wcx
           ./bin/atrtool create /tmp/loadcheck.atr sd
           ./bin/atrtool format /tmp/loadcheck.atr mydos
+          echo 'loadcheck' >/tmp/loadcheck.txt
+          ./bin/atrtool add /tmp/loadcheck.atr /tmp/loadcheck.txt LOAD.TXT
+          ./bin/wcx-loadcheck bin/AtrWcx.wcx /tmp/loadcheck.atr
           ./bin/wfx-loadcheck bin/AtrWfx.wfx /tmp/loadcheck.atr
 
       - name: Testy
@@ -97,6 +99,8 @@ jobs:
               -owfx-loadcheck.exe tests/wfx-loadcheck.lpr
           ./bin/atrtool.exe create loadcheck.atr sd
           ./bin/atrtool.exe format loadcheck.atr mydos
+          echo 'loadcheck' >loadcheck.txt
+          ./bin/atrtool.exe add loadcheck.atr loadcheck.txt LOAD.TXT
           ./bin/wcx-loadcheck.exe bin/AtrWcx.wcx64 loadcheck.atr
           ./bin/wfx-loadcheck.exe bin/AtrWfx.wfx64 loadcheck.atr
 
