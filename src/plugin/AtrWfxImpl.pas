@@ -186,6 +186,13 @@ begin
       WriteLn(F, '#     wszystkie obrazy z tego katalogu');
       WriteLn(F, '# Wiersze zaczynające się od # są pomijane.');
       WriteLn(F);
+      WriteLn(F, '# Nie musisz wpisywać ścieżek ręcznie: skopiuj (F5) plik .atr');
+      WriteLn(F, '# z drugiego panelu na korzeń wtyczki - ścieżka dopisze się');
+      WriteLn(F, '# sama, a plik zostanie na swoim miejscu.');
+      WriteLn(F, '# F8 na obrazie w korzeniu wypisuje go z tej listy (pliku na');
+      WriteLn(F, '# dysku to nie dotyczy). Obrazu pokazywanego przez wpis');
+      WriteLn(F, '# katalogowy tak nie wypiszesz - usuń wtedy wpis ręcznie.');
+      WriteLn(F);
       WriteLn(F, '# Przykłady:');
       WriteLn(F, '# /Users/ja/Atari/obrazy');
       WriteLn(F, '# C:\Atari\gry.atr');
@@ -233,6 +240,44 @@ var
 begin
   Ext := LowerCase(ExtractFileExt(AFileName));
   Result := (Ext = '.atr') or (Ext = '.xfd');
+end;
+
+{ Dopisuje obraz do listy, jeśli jeszcze go tam nie ma. Ścieżkę zapisujemy tak,
+  jak ją dostaliśmy - plik zostaje na swoim miejscu, rejestrujemy tylko odnośnik. }
+function AppendImageToConfig(const AImageFile: string): Boolean;
+var
+  Config: TStringList;
+  I: Integer;
+  Line: string;
+begin
+  Result := False;
+  Config := TStringList.Create;
+  try
+    try
+      if FileExists(ResolveConfigPath) then
+        Config.LoadFromFile(ResolveConfigPath)
+      else
+        WriteConfigTemplate(ResolveConfigPath);
+
+      { Ta sama ścieżka dwa razy nic nie wnosi - powtórzone przeciągnięcie
+        tego samego obrazu ma być bez skutku, a nie błędem. }
+      for I := 0 to Config.Count - 1 do
+      begin
+        Line := Trim(Config[I]);
+        if (Line <> '') and (Line[1] <> '#') and SameText(Line, AImageFile) then
+          Exit(True);
+      end;
+
+      Config.Add(AImageFile);
+      Config.SaveToFile(ResolveConfigPath);
+      Result := True;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    Config.Free;
+  end;
 end;
 
 { Lista obrazów: nazwa widoczna w panelu -> plik na dysku. }
@@ -318,13 +363,8 @@ end;
 { --- pomocnicze: ścieżki ---------------------------------------------------- }
 
 function WfxToAtariPath(const APath: string): string;
-var
-  I: Integer;
 begin
-  Result := APath;
-  for I := 1 to Length(Result) do
-    if Result[I] = '\' then
-      Result[I] := '/';
+  Result := StringReplace(APath, '\', '/', [rfReplaceAll]);
 end;
 
 function AtariToWfxPath(const APath: string): string;
@@ -778,6 +818,21 @@ end;
 
 { --- kopiowanie z obrazu ---------------------------------------------------- }
 
+{ Czy ścieżka wskazuje pozycję wprost w korzeniu wtyczki (bez obrazu w środku).
+  Tam trafiają obrazy przeciągane z drugiego panelu. }
+function IsRootLevelTarget(const APath: string): Boolean;
+var
+  Rest: string;
+begin
+  Rest := WfxToAtariPath(APath);
+  while (Rest <> '') and (Rest[1] = '/') do
+    Delete(Rest, 1, 1);
+  while (Rest <> '') and (Rest[Length(Rest)] = '/') do
+    Delete(Rest, Length(Rest), 1);
+  Result := (Rest <> '') and (Pos('/', Rest) = 0) and
+    not SameText(Rest, ConfigEntryName);
+end;
+
 { Czy ścieżka wskazuje wirtualny plik z listą obrazów w korzeniu. }
 function IsConfigEntry(const APath: string): Boolean;
 var
@@ -904,6 +959,35 @@ begin
       on E: Exception do
         Exit(FS_FILE_WRITEERROR);
     end;
+  end;
+
+  { Przeciągnięcie obrazu na korzeń wtyczki dopisuje go do listy. Plik zostaje
+    tam, gdzie był - rejestrujemy tylko ścieżkę, więc nie ma mowy o duplikowaniu
+    kilkunastu megabajtów. }
+  if IsRootLevelTarget(ARemote) then
+  begin
+    if not IsImageExtension(ALocal) then
+    begin
+      LogMessage(msgtype_importanterror,
+        'Do listy obrazów można dodać tylko pliki .atr i .xfd: ' +
+        ExtractFileName(ALocal));
+      Exit(FS_FILE_NOTSUPPORTED);
+    end;
+    { Przenoszenie nie ma tu sensu: nic nie kopiujemy, więc usunięcie pliku
+      źródłowego skasowałoby obraz. Lepiej odmówić niż zrobić coś innego, niż
+      użytkownik poprosił. }
+    if (ACopyFlags and FS_COPYFLAGS_MOVE) <> 0 then
+    begin
+      LogMessage(msgtype_importanterror,
+        'Obraz można do listy tylko skopiować (F5), nie przenieść (F6)');
+      Exit(FS_FILE_NOTSUPPORTED);
+    end;
+    if AppendImageToConfig(ExpandFileName(ALocal)) then
+    begin
+      LogMessage(msgtype_details, 'Dodano do listy obrazów: ' + ALocal);
+      Exit(FS_FILE_OK);
+    end;
+    Exit(FS_FILE_WRITEERROR);
   end;
 
   Parsed := ParsePath(ARemote);
@@ -1133,6 +1217,15 @@ var
 begin
   Result := False;
   Parsed := ParsePath(ARemote);
+
+  { Obraz w korzeniu NIE jest tu obsługiwany, choć w panelu wygląda na katalog.
+    Menedżer plików nie ma w API rekurencyjnego usuwania, więc przed usunięciem
+    katalogu sam listuje jego zawartość i kasuje ją pojedynczymi FsDeleteFile.
+    Gdyby F8 na obrazie wypisywało go z listy, ten sam gest najpierw wyczyściłby
+    dyskietkę do zera - razem z DOS-em - a tego nie da się zablokować, bo takie
+    kasowanie jest nieodróżnialne od zwykłego usuwania plików z obrazu.
+    Wpisy z listy usuwa się jej edycją: F4 na ' + ConfigEntryName + '. }
+
   if not Parsed.Valid or Parsed.IsRoot or (Parsed.AtariPath = '') then
     Exit;
   if not OpenImage(Parsed, Fs) then

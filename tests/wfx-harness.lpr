@@ -123,6 +123,197 @@ begin
   end;
 end;
 
+{ Lokalna kopia pliku - żeby nie poszerzać publicznego API wtyczki na potrzeby
+  testu. }
+procedure CopyImageFile(const ASource, ATarget: string);
+var
+  Src, Dst: TFileStream;
+begin
+  Src := TFileStream.Create(ASource, fmOpenRead or fmShareDenyWrite);
+  try
+    Dst := TFileStream.Create(ATarget, fmCreate);
+    try
+      Dst.CopyFrom(Src, Src.Size);
+    finally
+      Dst.Free;
+    end;
+  finally
+    Src.Free;
+  end;
+end;
+
+{ Rejestrowanie obrazów przez skopiowanie ich na korzeń wtyczki, oraz - co
+  ważniejsze - granice wypisywania z listy. Wpis katalogowy pokazuje wiele
+  obrazów naraz, więc F8 na jednym z nich nie może go ruszyć. }
+procedure TestImageRegistration(const AImage: string);
+var
+  ConfigPath, DirEntry, Copy1, Copy2, NotImage: string;
+  Config: TStringList;
+  Entries: TStringList;
+  Res: Integer;
+  Size: Int64;
+  Attr: Integer;
+
+  function ConfigLines: TStringList;
+  begin
+    Result := TStringList.Create;
+    if FileExists(ConfigPath) then
+      Result.LoadFromFile(ConfigPath);
+  end;
+
+  function CountRealEntries: Integer;
+  var
+    L: TStringList;
+    I: Integer;
+    Line: string;
+  begin
+    Result := 0;
+    L := ConfigLines;
+    try
+      for I := 0 to L.Count - 1 do
+      begin
+        Line := Trim(L[I]);
+        if (Line <> '') and (Line[1] <> '#') then
+          Inc(Result);
+      end;
+    finally
+      L.Free;
+    end;
+  end;
+
+  function ConfigHasLine(const AWanted: string): Boolean;
+  var
+    L: TStringList;
+    I: Integer;
+  begin
+    Result := False;
+    L := ConfigLines;
+    try
+      for I := 0 to L.Count - 1 do
+        if SameText(Trim(L[I]), AWanted) then
+          Exit(True);
+    finally
+      L.Free;
+    end;
+  end;
+
+  procedure ResetConfig(const AContent: string);
+  begin
+    Config := TStringList.Create;
+    try
+      Config.Add('# lista na potrzeby testu');
+      if AContent <> '' then
+        Config.Add(AContent);
+      Config.SaveToFile(ConfigPath);
+    finally
+      Config.Free;
+    end;
+  end;
+
+begin
+  WriteLn;
+  WriteLn('== Rejestrowanie obrazów na liście: ', ExtractFileName(AImage));
+  ConfigPath := ResolveConfigPath;
+
+  { --- Kopiowanie obrazu na korzeń dopisuje ścieżkę --- }
+  ResetConfig('');
+  Res := FsPutFileW(PWideChar(WideString(AImage)),
+    PWideChar(WideString('\' + ExtractFileName(AImage))), 0);
+  Check(Res = FS_FILE_OK, Format('kopia obrazu na korzeń zwraca OK (%d)', [Res]));
+  Check(ConfigHasLine(AImage), 'ścieżka obrazu trafiła do listy');
+  Check(FileExists(AImage), 'plik źródłowy został na swoim miejscu');
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\', Entries), 'korzeń daje się wylistować po dopisaniu');
+    Check(HasEntry(Entries, ExtractFileName(AImage), Size, Attr),
+      'dopisany obraz widać w korzeniu');
+  finally
+    Entries.Free;
+  end;
+
+  { --- Powtórka nie dubluje wpisu --- }
+  Res := FsPutFileW(PWideChar(WideString(AImage)),
+    PWideChar(WideString('\' + ExtractFileName(AImage))), 0);
+  Check(Res = FS_FILE_OK, 'powtórne dopisanie tego samego obrazu zwraca OK');
+  Check(CountRealEntries = 1, Format('lista ma nadal 1 wpis (%d)',
+    [CountRealEntries]));
+
+  { --- Co nie jest obrazem, na listę nie wchodzi --- }
+  NotImage := ChangeFileExt(ConfigPath, '.nieobraz.txt');
+  Config := TStringList.Create;
+  try
+    Config.Add('to nie jest obraz dyskietki');
+    Config.SaveToFile(NotImage);
+  finally
+    Config.Free;
+  end;
+  Res := FsPutFileW(PWideChar(WideString(NotImage)),
+    PWideChar(WideString('\' + ExtractFileName(NotImage))), 0);
+  Check(Res = FS_FILE_NOTSUPPORTED,
+    Format('plik nie-obraz odrzucony (%d)', [Res]));
+  Check(CountRealEntries = 1, 'lista bez zmian po odrzuceniu');
+
+  { --- Przenoszenie odmawia, bo nic nie kopiujemy: plik musi przeżyć --- }
+  Res := FsPutFileW(PWideChar(WideString(AImage)),
+    PWideChar(WideString('\' + ExtractFileName(AImage))), FS_COPYFLAGS_MOVE);
+  Check(Res = FS_FILE_NOTSUPPORTED,
+    Format('przeniesienie obrazu na listę odmówione (%d)', [Res]));
+  Check(FileExists(AImage), 'obraz NIE został usunięty przy odmowie przeniesienia');
+
+  { --- F8 na obrazie w korzeniu musi ODMAWIAĆ ---
+    Nie dlatego, że wypisanie z listy byłoby złe samo w sobie, ale dlatego, że
+    menedżer plików przed usunięciem katalogu kasuje jego zawartość: ten gest
+    wyczyściłby dyskietkę. Odmowa to jedyne bezpieczne zachowanie. }
+  Check(not FsRemoveDirW(PWideChar(WideString('\' + ExtractFileName(AImage)))),
+    'F8 na obrazie w korzeniu odmawia (chroni zawartość dyskietki)');
+  Check(ConfigHasLine(AImage), 'wpis w liście nietknięty po odmowie');
+  Check(FileExists(AImage), 'plik .atr na dysku nietknięty');
+
+  { --- Sedno: obraz pokazywany przez wpis katalogowy --- }
+  DirEntry := IncludeTrailingPathDelimiter(ExtractFilePath(ConfigPath)) +
+    'katalog-testowy';
+  ForceDirectories(DirEntry);
+  Copy1 := IncludeTrailingPathDelimiter(DirEntry) + 'pierwszy.atr';
+  Copy2 := IncludeTrailingPathDelimiter(DirEntry) + 'drugi.atr';
+  CopyImageFile(AImage, Copy1);
+  CopyImageFile(AImage, Copy2);
+  ResetConfig(DirEntry);
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\', Entries), 'korzeń z wpisu katalogowego daje się wylistować');
+    Check(HasEntry(Entries, 'pierwszy.atr', Size, Attr) and
+      HasEntry(Entries, 'drugi.atr', Size, Attr),
+      'oba obrazy z katalogu widać w korzeniu');
+  finally
+    Entries.Free;
+  end;
+
+  Check(not FsRemoveDirW(PWideChar(WideString('\pierwszy.atr'))),
+    'F8 na obrazie z wpisu katalogowego też odmawia');
+  Check(ConfigHasLine(DirEntry),
+    'wpis katalogowy nadal w liście - cała ścieżka ocalała');
+  Check(CountRealEntries = 1, 'lista ma nadal dokładnie 1 wpis');
+  Check(FileExists(Copy1) and FileExists(Copy2),
+    'oba pliki .atr na dysku nietknięte');
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\', Entries), 'korzeń nadal działa po odmowie');
+    Check(HasEntry(Entries, 'pierwszy.atr', Size, Attr) and
+      HasEntry(Entries, 'drugi.atr', Size, Attr),
+      'oba obrazy nadal widoczne po odmowie');
+  finally
+    Entries.Free;
+  end;
+
+  DeleteFile(Copy1);
+  DeleteFile(Copy2);
+  RemoveDir(DirEntry);
+  DeleteFile(NotImage);
+end;
+
 procedure RunScenario(const AImageFile: string);
 var
   Entries: TStringList;
@@ -312,6 +503,9 @@ begin
 
   for I := 1 to ParamCount do
     RunScenario(ExpandFileName(ParamStr(I)));
+
+  { Rejestrowanie listy sprawdzamy raz - nie zależy od systemu plików obrazu. }
+  TestImageRegistration(ExpandFileName(ParamStr(1)));
 
   WriteLn;
   WriteLn(Format('Sprawdzeń: %d, niepowodzeń: %d', [Checks, Failures]));
