@@ -133,11 +133,33 @@ systemu plików, z transliteracją polskich liter:
 |---|---|---|
 | `my-file v2.txt` | `MYFILEV2.TXT` | `MYFILEV2.TXT` |
 | `2ndfile.dat` | `X2NDFILE.DAT` | `2NDFILE.DAT` |
-| `moj_plik-2.dat` | `MOJPLIK2.DAT` | `MOJ_PLIK.DAT` |
+| `moj_plik-2.dat` | `MOJPLIK2.DAT` | `MOJ_PLI2.DAT` |
 | `ŻÓŁW.TXT` | `ZOLW.TXT` | `ZOLW.TXT` |
+| `zmienne_01.wav` | `ZMIENN01.WAV` | `ZMIENN01.WAV` |
+| `file_1234567890.wav` | `FILE7890.WAV` | `FILE7890.WAV` |
+| `bardzo dluga nazwa pliku.dokument` | `BARDZOD8.DOK` | `BARDZOD8.DOK` |
 
 DOS 2 wymaga litery na pierwszej pozycji i nie dopuszcza podkreślenia — stąd
 różnica w kolumnie MyDOS.
+
+Skracanie nigdy nie wyrzuca cyfr z końca nazwy, bo to one odróżniają pliki
+serii: `zmienne_01`, `zmienne_02`, `zmienne_03` obcięte do ośmiu znaków dałyby
+wszystkie `ZMIENNE0`. Ustępują litery, więc numeracja zostaje, a skopiowanie
+całej serii o nic nie pyta.
+
+Gdy cyfr do zachowania nie ma, ostatni znak staje się indeksem szesnastkowym
+wyliczonym z nazwy źródłowej — `BARDZOD8` powyżej. Wygląda przypadkowo i jest
+przypadkowy: `bardzo dluga nazwa pliku.dokument` i `bardzo dluga nazwa pliku bo
+czemu nie.dokument` mają identycznych osiem pierwszych znaków, więc żaden
+algorytm nie wciśnie tej różnicy w nazwę 8.3. Indeks daje coś innego —
+**nazwa 8.3 jest czystą funkcją nazwy z dysku**: ten sam plik zawsze trafia
+w to samo miejsce, więc skopiowany ponownie nadpisuje własny plik, a nie sąsiada
+o podobnej nazwie. Nazwy katalogów działają tak samo, co nie pozwala dwóm długim
+katalogom cicho zlać się w jeden.
+
+Obie wtyczki zgłaszają każdą zamianę, więc widać, co czym się stało: wtyczka
+systemu plików pisze to do okna logu menedżera, pakująca do własnego logu,
+a `atrtool add` wypisuje na ekran.
 
 ## Wtyczki do menedżerów plików
 

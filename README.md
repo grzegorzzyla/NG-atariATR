@@ -130,11 +130,34 @@ system, with Polish letters transliterated:
 |---|---|---|
 | `my-file v2.txt` | `MYFILEV2.TXT` | `MYFILEV2.TXT` |
 | `2ndfile.dat` | `X2NDFILE.DAT` | `2NDFILE.DAT` |
-| `moj_plik-2.dat` | `MOJPLIK2.DAT` | `MOJ_PLIK.DAT` |
+| `moj_plik-2.dat` | `MOJPLIK2.DAT` | `MOJ_PLI2.DAT` |
 | `ŻÓŁW.TXT` | `ZOLW.TXT` | `ZOLW.TXT` |
+| `zmienne_01.wav` | `ZMIENN01.WAV` | `ZMIENN01.WAV` |
+| `file_1234567890.wav` | `FILE7890.WAV` | `FILE7890.WAV` |
+| `bardzo dluga nazwa pliku.dokument` | `BARDZOD8.DOK` | `BARDZOD8.DOK` |
 
 DOS 2 requires a letter in the first position and allows no underscore, which is
 why the MyDOS column differs.
+
+Shortening never throws away the digits at the end of a name, because those are
+what tell a series apart: `zmienne_01`, `zmienne_02`, `zmienne_03` would all
+collapse to `ZMIENNE0` if the name were simply cut at eight characters. Letters
+give way instead, so the numbering survives and copying a whole series asks
+nothing.
+
+When there are no digits to keep, the last character becomes a hexadecimal index
+derived from the source name — `BARDZOD8` above. It looks arbitrary, and it is:
+`bardzo dluga nazwa pliku.dokument` and `bardzo dluga nazwa pliku bo czemu
+nie.dokument` are identical for their first eight characters, so no algorithm can
+squeeze the difference into an 8.3 name. What the index buys is that **the 8.3
+name is a pure function of the name on disk**: the same file always lands in the
+same place, so copying it again overwrites its own file instead of a neighbour
+with a similar name. Directory names follow the same rule, which keeps two long
+directories from silently merging into one.
+
+Both plugins report every conversion, so you can see which file became what:
+the file system plugin writes it to the file manager's log window, the packer
+plugin to its own log, and `atrtool add` prints it.
 
 ## File manager plugins
 
