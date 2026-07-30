@@ -29,13 +29,14 @@ const
     'FsInitW', 'FsFindFirstW', 'FsFindNextW', 'FsFindClose',
     'FsGetDefRootName');
   { Reszta interfejsu - każda odpowiada za jedną operację w panelu. }
-  OptionalFunctions: array [0 .. 21] of string = (
+  OptionalFunctions: array [0 .. 23] of string = (
     'FsInit', 'FsFindFirst', 'FsFindNext',
     'FsGetFile', 'FsGetFileW', 'FsPutFile', 'FsPutFileW',
     'FsRenMovFile', 'FsRenMovFileW',
     'FsDeleteFile', 'FsDeleteFileW', 'FsRemoveDir', 'FsRemoveDirW',
     'FsMkDir', 'FsMkDirW', 'FsSetAttr', 'FsSetAttrW',
     'FsSetTime', 'FsSetTimeW', 'FsExecuteFileW',
+    'FsStatusInfo', 'FsStatusInfoW',
     'FsContentGetSupportedField', 'FsContentGetValueW');
 
 type

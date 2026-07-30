@@ -314,6 +314,147 @@ begin
   DeleteFile(NotImage);
 end;
 
+
+{ Symulacja tego, co robi menedżer plików przy F8 na obrazie w korzeniu:
+  zgłasza początek usuwania, listuje "katalog", kasuje jego zawartość plik po
+  pliku, na koniec woła FsRemoveDir. Wcześniejszy harness wołał funkcje wprost
+  i tej sekwencji nie odtwarzał - dlatego nie wyłapał, że taki gest czyści
+  dyskietkę do zera. }
+procedure TestManagerRecursion(const AImage: string);
+var
+  Before, After: TStringList;
+  I, Refused: Integer;
+  Name, Path: string;
+  Removed: Boolean;
+
+  procedure SetConfigTo(const AEntry: string);
+  var
+    L: TStringList;
+  begin
+    L := TStringList.Create;
+    try
+      L.Add('# lista na potrzeby testu');
+      L.Add(AEntry);
+      L.SaveToFile(ResolveConfigPath);
+    finally
+      L.Free;
+    end;
+  end;
+
+  function ConfigHasImage: Boolean;
+  var
+    L: TStringList;
+    J: Integer;
+  begin
+    Result := False;
+    L := TStringList.Create;
+    try
+      L.LoadFromFile(ResolveConfigPath);
+      for J := 0 to L.Count - 1 do
+        if SameText(Trim(L[J]), AImage) then
+          Exit(True);
+    finally
+      L.Free;
+    end;
+  end;
+
+begin
+  WriteLn;
+  WriteLn('== Rekurencja menedżera na obrazie w korzeniu: ',
+    ExtractFileName(AImage));
+  Name := ExtractFileName(AImage);
+  SetConfigTo(AImage);
+
+  Before := TStringList.Create;
+  After := TStringList.Create;
+  try
+    Check(ListDir('\' + Name, Before), 'wnętrze obrazu daje się wylistować');
+    Check(Before.Count > 0, Format('obraz ma zawartość do ochrony (%d pozycji)',
+      [Before.Count]));
+
+    { Menedżer zgłasza: usuwam, operacja zaczyna się w korzeniu wtyczki. }
+    FsStatusInfoW(PWideChar(WideString('\')), FS_STATUS_START,
+      FS_STATUS_OP_DELETE);
+
+    Refused := 0;
+    for I := 0 to Before.Count - 1 do
+    begin
+      Path := '\' + Name + '\' + Copy(Before[I], 1, Pos('|', Before[I]) - 1);
+      if not FsDeleteFileW(PWideChar(WideString(Path))) then
+        Inc(Refused);
+    end;
+    Check(Refused = Before.Count,
+      Format('wszystkie kasowania odmówione (%d z %d)', [Refused, Before.Count]));
+
+    Removed := FsRemoveDirW(PWideChar(WideString('\' + Name)));
+    Check(Removed, 'FsRemoveDir wypisuje obraz z listy');
+    Check(not ConfigHasImage, 'wpis zniknął z listy');
+
+    FsStatusInfoW(PWideChar(WideString('\')), FS_STATUS_END,
+      FS_STATUS_OP_DELETE);
+
+    { Sedno: zawartość dyskietki musi być nietknięta. }
+    Check(FileExists(AImage), 'plik .atr na dysku istnieje');
+    SetConfigTo(AImage);
+    Check(ListDir('\' + Name, After), 'obraz nadal daje się wylistować');
+    Check(After.Count = Before.Count,
+      Format('zawartość obrazu NIETKNIĘTA (%d pozycji, było %d)',
+        [After.Count, Before.Count]));
+  finally
+    Before.Free;
+    After.Free;
+  end;
+end;
+
+{ Kontrola, czy tarcza nie jest za szeroka: usuwanie rozpoczęte WEWNĄTRZ obrazu
+  musi działać dalej - to zachowanie użytkownik potwierdził w DC. }
+procedure TestDeleteInsideImage(const AImage: string);
+var
+  Name: string;
+  Entries: TStringList;
+  Size: Int64;
+  Attr: Integer;
+  L: TStringList;
+begin
+  WriteLn;
+  WriteLn('== Usuwanie rozpoczęte wewnątrz obrazu: ', ExtractFileName(AImage));
+  Name := ExtractFileName(AImage);
+  L := TStringList.Create;
+  try
+    L.Add(AImage);
+    L.SaveToFile(ResolveConfigPath);
+  finally
+    L.Free;
+  end;
+
+  { Plik do usunięcia zakładamy tak, jak robi to panel. }
+  Check(FsPutFileW(PWideChar(WideString(ParamStr(0))),
+    PWideChar(WideString('\' + Name + '\DOKASA.TXT')), 0) = FS_FILE_OK,
+    'plik testowy wgrany do obrazu');
+
+  { Menedżer zgłasza usuwanie rozpoczęte w obrazie - tarcza nie może zadziałać. }
+  FsStatusInfoW(PWideChar(WideString('\' + Name)), FS_STATUS_START,
+    FS_STATUS_OP_DELETE);
+  Check(FsDeleteFileW(PWideChar(WideString('\' + Name + '\DOKASA.TXT'))),
+    'usunięcie pliku wybranego przez użytkownika DZIAŁA');
+  FsStatusInfoW(PWideChar(WideString('\' + Name)), FS_STATUS_END,
+    FS_STATUS_OP_DELETE);
+
+  Entries := TStringList.Create;
+  try
+    Check(ListDir('\' + Name, Entries), 'obraz daje się wylistować po usunięciu');
+    Check(not HasEntry(Entries, 'DOKASA.TXT', Size, Attr),
+      'usuniętego pliku już nie ma');
+  finally
+    Entries.Free;
+  end;
+
+  { Bez żadnego sygnału FsStatusInfo obraz w korzeniu musi odmówić - to jedyny
+    bezpieczny domyślny stan dla menedżera, który kontekstu nie zgłasza. }
+  Check(not FsRemoveDirW(PWideChar(WideString('\' + Name))),
+    'bez sygnału FsStatusInfo wypisanie z listy odmawia');
+end;
+
 procedure RunScenario(const AImageFile: string);
 var
   Entries: TStringList;
@@ -506,6 +647,8 @@ begin
 
   { Rejestrowanie listy sprawdzamy raz - nie zależy od systemu plików obrazu. }
   TestImageRegistration(ExpandFileName(ParamStr(1)));
+  TestManagerRecursion(ExpandFileName(ParamStr(1)));
+  TestDeleteInsideImage(ExpandFileName(ParamStr(1)));
 
   WriteLn;
   WriteLn(Format('Sprawdzeń: %d, niepowodzeń: %d', [Checks, Failures]));
